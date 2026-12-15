@@ -1,0 +1,31 @@
+---
+- name: Verify AAP Execution Environment
+  hosts: localhost
+  connection: local
+  gather_facts: true
+
+  tasks:
+    - name: Display execution hostname
+      ansible.builtin.debug:
+        var: ansible_facts['hostname']
+
+    - name: Display operating system
+      ansible.builtin.debug:
+        var: ansible_facts['distribution']
+
+    - name: Display Ansible version
+      ansible.builtin.debug:
+        var: ansible_version.full
+
+    - name: Display Python version
+      ansible.builtin.debug:
+        var: ansible_facts['python_version']
+
+    - name: Verify local command execution
+      ansible.builtin.command: whoami
+      register: execution_user
+      changed_when: false
+
+    - name: Display execution user
+      ansible.builtin.debug:
+        var: execution_user.stdout
