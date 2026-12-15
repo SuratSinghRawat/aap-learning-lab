@@ -7,20 +7,32 @@
   tasks:
     - name: Display server hostname
       ansible.builtin.debug:
-        msg: "Server hostname: {{ ansible_hostname }}"
+        msg: "Server hostname: {{ ansible_facts['hostname'] }}"
 
     - name: Display operating system
       ansible.builtin.debug:
-        msg: "Operating system: {{ ansible_distribution }} {{ ansible_distribution_version }}"
+        msg: >-
+          Operating system:
+          {{ ansible_facts['distribution'] }}
+          {{ ansible_facts['distribution_version'] }}
 
-    - name: Check server uptime
-      ansible.builtin.command: uptime
-      register: uptime_result
-      changed_when: false
-
-    - name: Display uptime
+    - name: Display server uptime
       ansible.builtin.debug:
-        var: uptime_result.stdout
+        msg: >-
+          Uptime in seconds:
+          {{ ansible_facts.get('uptime_seconds', 'Unavailable') }}
+
+    - name: Display CPU information
+      ansible.builtin.debug:
+        msg: >-
+          Logical CPUs:
+          {{ ansible_facts.get('processor_vcpus', 'Unavailable') }}
+
+    - name: Display memory information
+      ansible.builtin.debug:
+        msg: >-
+          Total memory:
+          {{ ansible_facts.get('memtotal_mb', 'Unavailable') }} MB
 
     - name: Check available disk space
       ansible.builtin.command: df -h /
@@ -29,4 +41,4 @@
 
     - name: Display disk space
       ansible.builtin.debug:
-        var: disk_result.stdout
+        var: disk_result.stdout_lines
