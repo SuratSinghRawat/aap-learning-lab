@@ -1,0 +1,138 @@
+
+---
+- name: AWS Infrastructure Discovery
+  hosts: all
+  gather_facts: false
+
+  vars:
+    aws_region: ap-south-1
+
+  tasks:
+
+    - name: Verify AWS identity
+      amazon.aws.aws_caller_info:
+        region: "{{ aws_region }}"
+      register: aws_identity
+
+    - name: Discover VPCs
+      amazon.aws.ec2_vpc_net_info:
+        region: "{{ aws_region }}"
+      register: vpc_result
+
+    - name: Discover subnets
+      amazon.aws.ec2_vpc_subnet_info:
+        region: "{{ aws_region }}"
+      register: subnet_result
+
+    - name: Discover security groups
+      amazon.aws.ec2_security_group_info:
+        region: "{{ aws_region }}"
+      register: sg_result
+
+    - name: Discover EC2 instances
+      amazon.aws.ec2_instance_info:
+        region: "{{ aws_region }}"
+      register: ec2_result
+
+    - name: Discover availability zones
+      amazon.aws.aws_az_info:
+        region: "{{ aws_region }}"
+      register: az_result
+
+    - name: Discover EC2 key pairs
+      amazon.aws.ec2_key_info:
+        region: "{{ aws_region }}"
+      register: key_result
+
+    - name: Display VPC information
+      ansible.builtin.debug:
+        msg:
+          - "VPC ID: {{ item.vpc_id }}"
+          - "CIDR: {{ item.cidr_block }}"
+          - "Default VPC: {{ item.is_default }}"
+          - "State: {{ item.state }}"
+      loop: "{{ vpc_result.vpcs }}"
+      loop_control:
+        label: "{{ item.vpc_id }}"
+
+    - name: Display subnet information
+      ansible.builtin.debug:
+        msg:
+          - "Subnet ID: {{ item.subnet_id }}"
+          - "VPC ID: {{ item.vpc_id }}"
+          - "CIDR: {{ item.cidr_block }}"
+          - "Availability Zone: {{ item.availability_zone }}"
+          - "Available IPs: {{ item.available_ip_address_count }}"
+          - "Auto assign public IP: {{ item.map_public_ip_on_launch }}"
+      loop: "{{ subnet_result.subnets }}"
+      loop_control:
+        label: "{{ item.subnet_id }}"
+
+    - name: Display security group information
+      ansible.builtin.debug:
+        msg:
+          - "Group ID: {{ item.group_id }}"
+          - "Group Name: {{ item.group_name }}"
+          - "VPC ID: {{ item.vpc_id }}"
+      loop: "{{ sg_result.security_groups }}"
+      loop_control:
+        label: "{{ item.group_id }}"
+
+    - name: Display EC2 instance information
+      ansible.builtin.debug:
+        msg:
+          - "Instance ID: {{ item.instance_id }}"
+          - "Name: {{ item.tags.Name | default('Unnamed') }}"
+          - "Instance Type: {{ item.instance_type }}"
+          - "State: {{ item.state.name }}"
+          - "Private IP: {{ item.private_ip_address | default('N/A') }}"
+          - "Public IP: {{ item.public_ip_address | default('N/A') }}"
+      loop: "{{ ec2_result.instances }}"
+      loop_control:
+        label: "{{ item.instance_id }}"
+
+    - name: Display availability zones
+      ansible.builtin.debug:
+        msg: "{{ az_result.availability_zones | map(attribute='zone_name') | list }}"
+
+    - name: Display available key pairs
+      ansible.builtin.debug:
+        msg: "{{ key_result.keypairs | map(attribute='key_name') | list }}"
+
+    - name: Identify default VPCs
+      ansible.builtin.set_fact:
+        default_vpcs: >-
+          {{
+            vpc_result.vpcs
+            | selectattr('is_default', 'equalto', true)
+            | list
+          }}
+
+    - name: Display infrastructure discovery summary
+      ansible.builtin.debug:
+        msg:
+          - "AWS Region: {{ aws_region }}"
+          - "Total VPCs: {{ vpc_result.vpcs | length }}"
+          - "Total Subnets: {{ subnet_result.subnets | length }}"
+          - "Total Security Groups: {{ sg_result.security_groups | length }}"
+          - "Total EC2 Instances: {{ ec2_result.instances | length }}"
+          - "Total Availability Zones: {{ az_result.availability_zones | length }}"
+          - "Total Key Pairs: {{ key_result.keypairs | length }}"
+          - "Default VPCs: {{ default_vpcs | length }}"
+
+    - name: Store AWS discovery artifacts
+      ansible.builtin.set_stats:
+        data:
+          aws_discovery_success: true
+          aws_region: "{{ aws_region }}"
+          vpc_count: "{{ vpc_result.vpcs | length }}"
+          subnet_count: "{{ subnet_result.subnets | length }}"
+          security_group_count: "{{ sg_result.security_groups | length }}"
+          ec2_instance_count: "{{ ec2_result.instances | length }}"
+          availability_zone_count: "{{ az_result.availability_zones | length }}"
+          key_pair_count: "{{ key_result.keypairs | length }}"
+          default_vpc_ids: "{{ default_vpcs | map(attribute='vpc_id') | list }}"
+          subnet_ids: "{{ subnet_result.subnets | map(attribute='subnet_id') | list }}"
+          key_pair_names: "{{ key_result.keypairs | map(attribute='key_name') | list }}"
+        per_host: false
+        aggregate: false
