@@ -5,30 +5,36 @@
   gather_facts: false
 
   vars:
+    dns_test_host: "github.com"
     https_test_url: "https://github.com"
     public_ip_url: "https://checkip.amazonaws.com"
 
   tasks:
 
     - name: Display execution hostname
-      ansible.builtin.command: hostname
-      register: hostname_result
-      changed_when: false
-
-    - name: Show execution hostname
       ansible.builtin.debug:
-        var: hostname_result.stdout
+        msg: "{{ lookup('ansible.builtin.env', 'HOSTNAME') }}"
 
-    - name: Test public DNS resolution
-      ansible.builtin.getent:
-        database: hosts
-        key: github.com
+    - name: Display Python interpreter
+      ansible.builtin.debug:
+        var: ansible_playbook_python
+
+    - name: Test public DNS resolution using Python
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - "-c"
+          - "import socket, sys; print(socket.gethostbyname(sys.argv[1]))"
+          - "{{ dns_test_host }}"
       register: dns_result
+      changed_when: false
       ignore_errors: true
 
     - name: Display DNS result
       ansible.builtin.debug:
-        var: dns_result
+        msg:
+          - "DNS successful: {{ dns_result is succeeded }}"
+          - "Resolved IP: {{ dns_result.stdout | default('Unavailable') }}"
 
     - name: Test outbound HTTPS connectivity
       ansible.builtin.uri:
@@ -51,6 +57,7 @@
       ansible.builtin.uri:
         url: "{{ public_ip_url }}"
         method: GET
+        status_code: 200
         return_content: true
         timeout: 15
         validate_certs: true
@@ -59,7 +66,9 @@
 
     - name: Display public egress IP
       ansible.builtin.debug:
-        msg: "{{ public_ip_result.content | default('Unavailable') | trim }}"
+        msg: >-
+          {{ (public_ip_result.content | default('Unavailable') | trim)
+             if public_ip_result is succeeded else 'Unavailable' }}
 
     - name: Display network test summary
       ansible.builtin.debug:
@@ -67,3 +76,12 @@
           - "DNS successful: {{ dns_result is succeeded }}"
           - "HTTPS successful: {{ https_result is succeeded }}"
           - "Public IP lookup successful: {{ public_ip_result is succeeded }}"
+
+    - name: Store network diagnostic artifacts
+      ansible.builtin.set_stats:
+        data:
+          network_dns_success: "{{ dns_result is succeeded }}"
+          network_https_success: "{{ https_result is succeeded }}"
+          network_public_ip_success: "{{ public_ip_result is succeeded }}"
+        per_host: false
+        aggregate: false
