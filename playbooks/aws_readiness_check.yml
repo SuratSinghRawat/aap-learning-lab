@@ -1,0 +1,91 @@
+
+---
+- name: AWS Execution Environment Readiness Check
+  hosts: all
+  gather_facts: true
+
+  vars:
+    aws_region: ap-south-1
+
+  tasks:
+
+    - name: Display Ansible and Python versions
+      ansible.builtin.debug:
+        msg:
+          - "Ansible version: {{ ansible_version.full }}"
+          - "Python version: {{ ansible_facts['python_version'] }}"
+          - "Python executable: {{ ansible_playbook_python }}"
+
+    - name: List installed Ansible collections
+      ansible.builtin.command:
+        argv:
+          - ansible-galaxy
+          - collection
+          - list
+      register: collection_result
+      changed_when: false
+
+    - name: Display installed collections
+      ansible.builtin.debug:
+        var: collection_result.stdout_lines
+
+    - name: Check amazon.aws collection
+      ansible.builtin.set_fact:
+        amazon_aws_available: >-
+          {{ 'amazon.aws' in collection_result.stdout }}
+
+    - name: Check community.aws collection
+      ansible.builtin.set_fact:
+        community_aws_available: >-
+          {{ 'community.aws' in collection_result.stdout }}
+
+    - name: Check AWS Python SDK packages
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - "-c"
+          - "import boto3, botocore; print('boto3=' + boto3.__version__); print('botocore=' + botocore.__version__)"
+      register: aws_sdk_result
+      changed_when: false
+      ignore_errors: true
+
+    - name: Display AWS SDK information
+      ansible.builtin.debug:
+        msg: "{{ aws_sdk_result.stdout_lines | default([]) }}"
+
+    - name: Test AWS EC2 API connectivity
+      ansible.builtin.wait_for:
+        host: "ec2.{{ aws_region }}.amazonaws.com"
+        port: 443
+        state: started
+        connect_timeout: 5
+        timeout: 15
+      register: aws_endpoint_result
+      ignore_errors: true
+
+    - name: Display AWS readiness summary
+      ansible.builtin.debug:
+        msg:
+          - "amazon.aws available: {{ amazon_aws_available }}"
+          - "community.aws available: {{ community_aws_available }}"
+          - "AWS SDK available: {{ aws_sdk_result is succeeded }}"
+          - "AWS endpoint reachable: {{ aws_endpoint_result is succeeded }}"
+
+    - name: Store AWS readiness artifacts
+      ansible.builtin.set_stats:
+        data:
+          aws_region: "{{ aws_region }}"
+          ansible_version: "{{ ansible_version.full }}"
+          python_version: "{{ ansible_facts['python_version'] }}"
+          amazon_aws_available: "{{ amazon_aws_available }}"
+          community_aws_available: "{{ community_aws_available }}"
+          aws_sdk_available: "{{ aws_sdk_result is succeeded }}"
+          aws_endpoint_reachable: "{{ aws_endpoint_result is succeeded }}"
+          aws_environment_ready: >-
+            {{
+              (amazon_aws_available | bool)
+              and (aws_sdk_result is succeeded)
+              and (aws_endpoint_result is succeeded)
+            }}
+        per_host: false
+        aggregate: false
