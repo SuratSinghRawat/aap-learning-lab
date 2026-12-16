@@ -1,0 +1,66 @@
+
+---
+- name: AAP Outbound SSH Connectivity Check
+  hosts: all
+  gather_facts: false
+
+  vars:
+    ssh_test_host: github.com
+    ssh_test_port: 22
+
+    alternative_ssh_host: ssh.github.com
+    alternative_ssh_port: 443
+
+    public_ip_url: https://checkip.amazonaws.com
+
+  tasks:
+
+    - name: Display execution hostname
+      ansible.builtin.debug:
+        msg: "{{ lookup('ansible.builtin.env', 'HOSTNAME') }}"
+
+    - name: Identify public egress IP
+      ansible.builtin.uri:
+        url: "{{ public_ip_url }}"
+        method: GET
+        return_content: true
+        timeout: 15
+        validate_certs: true
+      register: public_ip_result
+      ignore_errors: true
+
+    - name: Test standard SSH port 22
+      ansible.builtin.wait_for:
+        host: "{{ ssh_test_host }}"
+        port: "{{ ssh_test_port }}"
+        state: started
+        connect_timeout: 5
+        timeout: 15
+      register: ssh_result
+      ignore_errors: true
+
+    - name: Test alternative SSH port 443
+      ansible.builtin.wait_for:
+        host: "{{ alternative_ssh_host }}"
+        port: "{{ alternative_ssh_port }}"
+        state: started
+        connect_timeout: 5
+        timeout: 15
+      register: alternative_ssh_result
+      ignore_errors: true
+
+    - name: Display connectivity summary
+      ansible.builtin.debug:
+        msg:
+          - "Public IP: {{ (public_ip_result.content | trim) if public_ip_result is succeeded else 'Unavailable' }}"
+          - "SSH port 22 successful: {{ ssh_result is succeeded }}"
+          - "Alternative SSH port 443 successful: {{ alternative_ssh_result is succeeded }}"
+
+    - name: Store connectivity artifacts
+      ansible.builtin.set_stats:
+        data:
+          public_egress_ip: "{{ (public_ip_result.content | trim) if public_ip_result is succeeded else 'Unavailable' }}"
+          ssh_port_22_success: "{{ ssh_result is succeeded }}"
+          ssh_port_443_success: "{{ alternative_ssh_result is succeeded }}"
+        per_host: false
+        aggregate: false
