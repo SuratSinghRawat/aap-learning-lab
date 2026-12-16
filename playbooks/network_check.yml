@@ -1,0 +1,69 @@
+
+---
+- name: AAP Execution Environment Network Check
+  hosts: all
+  gather_facts: false
+
+  vars:
+    https_test_url: "https://github.com"
+    public_ip_url: "https://checkip.amazonaws.com"
+
+  tasks:
+
+    - name: Display execution hostname
+      ansible.builtin.command: hostname
+      register: hostname_result
+      changed_when: false
+
+    - name: Show execution hostname
+      ansible.builtin.debug:
+        var: hostname_result.stdout
+
+    - name: Test public DNS resolution
+      ansible.builtin.getent:
+        database: hosts
+        key: github.com
+      register: dns_result
+      ignore_errors: true
+
+    - name: Display DNS result
+      ansible.builtin.debug:
+        var: dns_result
+
+    - name: Test outbound HTTPS connectivity
+      ansible.builtin.uri:
+        url: "{{ https_test_url }}"
+        method: GET
+        status_code: 200
+        timeout: 15
+        return_content: false
+        validate_certs: true
+      register: https_result
+      ignore_errors: true
+
+    - name: Display HTTPS test result
+      ansible.builtin.debug:
+        msg:
+          - "HTTPS successful: {{ https_result is succeeded }}"
+          - "HTTP status: {{ https_result.status | default('Unavailable') }}"
+
+    - name: Identify public egress IP
+      ansible.builtin.uri:
+        url: "{{ public_ip_url }}"
+        method: GET
+        return_content: true
+        timeout: 15
+        validate_certs: true
+      register: public_ip_result
+      ignore_errors: true
+
+    - name: Display public egress IP
+      ansible.builtin.debug:
+        msg: "{{ public_ip_result.content | default('Unavailable') | trim }}"
+
+    - name: Display network test summary
+      ansible.builtin.debug:
+        msg:
+          - "DNS successful: {{ dns_result is succeeded }}"
+          - "HTTPS successful: {{ https_result is succeeded }}"
+          - "Public IP lookup successful: {{ public_ip_result is succeeded }}"
