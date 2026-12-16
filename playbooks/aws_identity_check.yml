@@ -1,0 +1,51 @@
+
+---
+- name: AWS Authentication and Identity Verification
+  hosts: all
+  gather_facts: false
+
+  vars:
+    aws_region: ap-south-1
+    expected_iam_user: aap-learning-user
+
+  tasks:
+
+    - name: Verify AWS credential injection
+      ansible.builtin.assert:
+        that:
+          - lookup('ansible.builtin.env', 'AWS_ACCESS_KEY_ID') | length > 0
+          - lookup('ansible.builtin.env', 'AWS_SECRET_ACCESS_KEY') | length > 0
+        success_msg: "AWS credentials are available"
+        fail_msg: "AWS credentials are missing"
+      no_log: true
+
+    - name: Retrieve authenticated AWS identity
+      amazon.aws.aws_caller_info:
+        region: "{{ aws_region }}"
+      register: aws_identity
+
+    - name: Display AWS identity
+      ansible.builtin.debug:
+        msg:
+          - "AWS Account ID: {{ aws_identity.account }}"
+          - "AWS Identity ARN: {{ aws_identity.arn }}"
+          - "AWS User ID: {{ aws_identity.user_id }}"
+          - "AWS Region: {{ aws_region }}"
+
+    - name: Validate expected IAM identity
+      ansible.builtin.assert:
+        that:
+          - aws_identity.arn.split('/')[-1] == expected_iam_user
+          - "':user/' in aws_identity.arn"
+        success_msg: "Authenticated with expected IAM user"
+        fail_msg: "Unexpected AWS IAM identity"
+
+    - name: Store AWS authentication artifacts
+      ansible.builtin.set_stats:
+        data:
+          aws_authentication_success: true
+          aws_account_id: "{{ aws_identity.account }}"
+          aws_identity_arn: "{{ aws_identity.arn }}"
+          aws_region: "{{ aws_region }}"
+        per_host: false
+        aggregate: false
