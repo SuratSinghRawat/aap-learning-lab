@@ -1,0 +1,110 @@
+---
+- name: Discover AWS Network Infrastructure
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    aws_region: ap-south-1
+
+  tasks:
+
+    - name: Discover available VPCs
+      amazon.aws.ec2_vpc_net_info:
+        region: "{{ aws_region }}"
+        filters:
+          state: available
+      register: vpc_result
+
+    - name: Validate VPC availability
+      ansible.builtin.assert:
+        that:
+          - vpc_result.vpcs | length > 0
+        fail_msg: "No available VPC found"
+        success_msg: "AWS VPC discovery successful"
+
+    - name: Display VPC information
+      ansible.builtin.debug:
+        msg:
+          - "VPC ID: {{ item.vpc_id }}"
+          - "Name: {{ (item.tags | default({})).get('Name', 'Unnamed') }}"
+          - "CIDR: {{ item.cidr_block }}"
+          - "Default VPC: {{ item.is_default }}"
+          - "State: {{ item.state }}"
+      loop: "{{ vpc_result.vpcs }}"
+      loop_control:
+        label: "{{ item.vpc_id }}"
+
+    - name: Discover available subnets
+      amazon.aws.ec2_vpc_subnet_info:
+        region: "{{ aws_region }}"
+        filters:
+          state: available
+      register: subnet_result
+
+    - name: Display subnet information
+      ansible.builtin.debug:
+        msg:
+          - "Subnet ID: {{ item.subnet_id }}"
+          - "VPC ID: {{ item.vpc_id }}"
+          - "CIDR: {{ item.cidr_block }}"
+          - "Availability Zone: {{ item.availability_zone }}"
+          - "Available IPs: {{ item.available_ip_address_count }}"
+          - "Auto Public IP: {{ item.map_public_ip_on_launch }}"
+      loop: "{{ subnet_result.subnets }}"
+      loop_control:
+        label: "{{ item.subnet_id }}"
+
+    - name: Discover route tables
+      amazon.aws.ec2_vpc_route_table_info:
+        region: "{{ aws_region }}"
+      register: route_result
+
+    - name: Display route table information
+      ansible.builtin.debug:
+        msg:
+          - "Route Table ID: {{ item.route_table_id }}"
+          - "VPC ID: {{ item.vpc_id }}"
+          - "Routes: {{ item.routes }}"
+          - "Associations: {{ item.associations }}"
+      loop: "{{ route_result.route_tables }}"
+      loop_control:
+        label: "{{ item.route_table_id }}"
+
+    - name: Discover Internet Gateways
+      amazon.aws.ec2_vpc_igw_info:
+        region: "{{ aws_region }}"
+      register: igw_result
+
+    - name: Display Internet Gateway information
+      ansible.builtin.debug:
+        msg:
+          - "Internet Gateway: {{ item.internet_gateway_id }}"
+          - "Attachments: {{ item.attachments }}"
+      loop: "{{ igw_result.internet_gateways }}"
+      loop_control:
+        label: "{{ item.internet_gateway_id }}"
+
+    - name: Display network discovery summary
+      ansible.builtin.debug:
+        msg:
+          - "Region: {{ aws_region }}"
+          - "Total VPCs: {{ vpc_result.vpcs | length }}"
+          - "Total Subnets: {{ subnet_result.subnets | length }}"
+          - "Total Route Tables: {{ route_result.route_tables | length }}"
+          - "Total Internet Gateways: {{ igw_result.internet_gateways | length }}"
+
+    - name: Publish network discovery artifacts
+      ansible.builtin.set_stats:
+        data:
+          aws_network_discovery_success: true
+          aws_region: "{{ aws_region }}"
+          aws_vpc_count: "{{ vpc_result.vpcs | length }}"
+          aws_subnet_count: "{{ subnet_result.subnets | length }}"
+          aws_route_table_count: "{{ route_result.route_tables | length }}"
+          aws_igw_count: "{{ igw_result.internet_gateways | length }}"
+          aws_vpcs: "{{ vpc_result.vpcs }}"
+          aws_subnets: "{{ subnet_result.subnets }}"
+          aws_route_tables: "{{ route_result.route_tables }}"
+          aws_internet_gateways: "{{ igw_result.internet_gateways }}"
+        per_host: false
