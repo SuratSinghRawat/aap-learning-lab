@@ -1,0 +1,74 @@
+
+---
+- name: Import AWS EC2 SSH Key Pair
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    aws_region: ap-south-1
+    aws_key_name: aap-lab-key
+
+  tasks:
+
+    - name: Verify AWS identity
+      amazon.aws.aws_caller_info:
+        region: "{{ aws_region }}"
+      register: aws_identity
+
+    - name: Validate AWS account
+      ansible.builtin.assert:
+        that:
+          - aws_identity.account | string == "157328692674"
+        fail_msg: "Incorrect AWS account. Import aborted."
+        success_msg: "Correct AWS account verified."
+
+    - name: Validate public key input
+      ansible.builtin.assert:
+        that:
+          - ssh_public_key is defined
+          - (ssh_public_key | default('') | trim).startswith('ssh-rsa ')
+        fail_msg: "A valid RSA SSH public key is required."
+        success_msg: "RSA public key input verified."
+
+    - name: Import SSH public key into AWS
+      amazon.aws.ec2_key:
+        name: "{{ aws_key_name }}"
+        region: "{{ aws_region }}"
+        key_material: "{{ ssh_public_key | trim }}"
+        state: present
+        force: false
+      register: keypair_result
+
+    - name: Discover imported key pair
+      amazon.aws.ec2_key_info:
+        region: "{{ aws_region }}"
+        names:
+          - "{{ aws_key_name }}"
+      register: keypair_info
+
+    - name: Verify key pair exists
+      ansible.builtin.assert:
+        that:
+          - keypair_info.keypairs | length == 1
+        fail_msg: "Expected AWS key pair was not found."
+
+    - name: Display key pair information
+      ansible.builtin.debug:
+        msg:
+          - "AWS Region: {{ aws_region }}"
+          - "Key Pair Name: {{ aws_key_name }}"
+          - "Key Pair ID: {{ keypair_info.keypairs[0].key_pair_id }}"
+          - "Fingerprint: {{ keypair_info.keypairs[0].key_fingerprint }}"
+          - "Resource Changed: {{ keypair_result.changed }}"
+
+    - name: Store key pair artifacts
+      ansible.builtin.set_stats:
+        data:
+          aws_keypair_import_success: true
+          aws_region: "{{ aws_region }}"
+          aws_key_name: "{{ aws_key_name }}"
+          aws_keypair_id: "{{ keypair_info.keypairs[0].key_pair_id }}"
+          aws_keypair_changed: "{{ keypair_result.changed }}"
+        per_host: false
+        aggregate: false
