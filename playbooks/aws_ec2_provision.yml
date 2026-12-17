@@ -1,0 +1,225 @@
+---
+- name: Provision Dedicated AWS EC2 Learning Instance
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    aws_region: ap-south-1
+    aws_vpc_id: vpc-05d261e9f61b7a47c
+    aws_subnet_id: subnet-0f39cbfc442a62261
+    aws_security_group_id: sg-0c77ff3961a416faa
+    aws_ami_id: ami-0be981ecfed31ede3
+    aws_instance_name: AAP-Lab-EC2-01
+    aws_instance_type: t3.micro
+    aws_key_name: aap-lab-key
+
+    aws_lab_tags:
+      Name: AAP-Lab-EC2-01
+      Project: AAP-Learning-Lab
+      Environment: Learning
+      ManagedBy: Ansible
+      Purpose: AAP-EC2-Training
+
+  tasks:
+
+    - name: Validate selected AMI
+      amazon.aws.ec2_ami_info:
+        region: "{{ aws_region }}"
+        image_ids:
+          - "{{ aws_ami_id }}"
+        owners:
+          - amazon
+      register: ami_info
+
+    - name: Ensure selected AMI is available
+      ansible.builtin.assert:
+        that:
+          - ami_info.images | length == 1
+          - ami_info.images[0].state == 'available'
+          - ami_info.images[0].architecture == 'x86_64'
+        fail_msg: "Selected AMI is unavailable or incompatible"
+
+    - name: Validate dedicated security group
+      amazon.aws.ec2_security_group_info:
+        region: "{{ aws_region }}"
+        filters:
+          group-id: "{{ aws_security_group_id }}"
+          vpc-id: "{{ aws_vpc_id }}"
+      register: sg_info
+
+    - name: Ensure security group belongs to our lab
+      ansible.builtin.assert:
+        that:
+          - sg_info.security_groups | length == 1
+          - sg_info.security_groups[0].group_name == 'aap-lab-sg'
+          - sg_info.security_groups[0].tags.Project == 'AAP-Learning-Lab'
+          - sg_info.security_groups[0].tags.ManagedBy == 'Ansible'
+        fail_msg: "Security group ownership validation failed"
+
+    - name: Validate selected subnet
+      amazon.aws.ec2_vpc_subnet_info:
+        region: "{{ aws_region }}"
+        filters:
+          subnet-id: "{{ aws_subnet_id }}"
+          vpc-id: "{{ aws_vpc_id }}"
+      register: subnet_info
+
+    - name: Ensure subnet is available
+      ansible.builtin.assert:
+        that:
+          - subnet_info.subnets | length == 1
+          - subnet_info.subnets[0].state == 'available'
+          - subnet_info.subnets[0].map_public_ip_on_launch | bool
+        fail_msg: "Selected subnet is not suitable"
+
+    - name: Validate AWS key pair
+      amazon.aws.ec2_key_info:
+        region: "{{ aws_region }}"
+        names:
+          - "{{ aws_key_name }}"
+      register: key_info
+
+    - name: Ensure key pair exists
+      ansible.builtin.assert:
+        that:
+          - key_info.keypairs | length == 1
+        fail_msg: "Required AWS key pair was not found"
+
+    - name: Discover instances with our lab instance name
+      amazon.aws.ec2_instance_info:
+        region: "{{ aws_region }}"
+        filters:
+          "tag:Name": "{{ aws_instance_name }}"
+          instance-state-name:
+            - pending
+            - running
+            - stopping
+            - stopped
+            - shutting-down
+      register: existing_instances
+
+    - name: Prevent duplicate or unrelated instance modification
+      ansible.builtin.assert:
+        that:
+          - existing_instances.instances | length <= 1
+        fail_msg: "Multiple matching instances found. Aborting."
+
+    - name: Validate existing instance ownership and configuration
+      ansible.builtin.assert:
+        that:
+          - item.tags.Project | default('') == 'AAP-Learning-Lab'
+          - item.tags.ManagedBy | default('') == 'Ansible'
+          - item.vpc_id == aws_vpc_id
+          - item.subnet_id == aws_subnet_id
+          - item.image_id == aws_ami_id
+          - item.instance_type == aws_instance_type
+          - item.key_name == aws_key_name
+          - item.state.name in ['pending', 'running', 'stopped']
+          - (item.security_groups | map(attribute='group_id') | list | sort) == [aws_security_group_id]
+        fail_msg: "Existing instance does not match our lab configuration"
+      loop: "{{ existing_instances.instances }}"
+      loop_control:
+        label: "{{ item.instance_id }}"
+
+    - name: Create dedicated EC2 instance if absent
+      amazon.aws.ec2_instance:
+        name: "{{ aws_instance_name }}"
+        region: "{{ aws_region }}"
+        image_id: "{{ aws_ami_id }}"
+        instance_type: "{{ aws_instance_type }}"
+        key_name: "{{ aws_key_name }}"
+        vpc_subnet_id: "{{ aws_subnet_id }}"
+        security_group: "{{ aws_security_group_id }}"
+
+        network:
+          assign_public_ip: true
+
+        volumes:
+          - device_name: "{{ ami_info.images[0].root_device_name }}"
+            ebs:
+              volume_size: 8
+              volume_type: gp3
+              encrypted: true
+              delete_on_termination: true
+
+        metadata_options:
+          http_endpoint: enabled
+          http_tokens: required
+
+        cpu_credit_specification: standard
+        detailed_monitoring: false
+
+        tags: "{{ aws_lab_tags }}"
+
+        count: 1
+        state: running
+        wait: true
+        wait_timeout: 600
+
+      register: ec2_create
+      when: existing_instances.instances | length == 0
+
+    - name: Ensure existing dedicated instance is running
+      amazon.aws.ec2_instance:
+        region: "{{ aws_region }}"
+        instance_ids:
+          - "{{ existing_instances.instances[0].instance_id }}"
+        state: running
+        wait: true
+        wait_timeout: 600
+      register: ec2_existing
+      when: existing_instances.instances | length == 1
+
+    - name: Retrieve final EC2 instance information
+      amazon.aws.ec2_instance_info:
+        region: "{{ aws_region }}"
+        filters:
+          "tag:Name": "{{ aws_instance_name }}"
+          "tag:Project": AAP-Learning-Lab
+          "tag:ManagedBy": Ansible
+          vpc-id: "{{ aws_vpc_id }}"
+          subnet-id: "{{ aws_subnet_id }}"
+          instance-state-name: running
+      register: final_ec2
+      until:
+        - final_ec2.instances | length == 1
+        - final_ec2.instances[0].public_ip_address is defined
+        - final_ec2.instances[0].public_ip_address | default('') | length > 0
+      retries: 12
+      delay: 5
+
+    - name: Store provisioned instance details
+      ansible.builtin.set_fact:
+        lab_instance: "{{ final_ec2.instances[0] }}"
+
+    - name: Display provisioned instance details
+      ansible.builtin.debug:
+        msg:
+          - "Instance Name: {{ aws_instance_name }}"
+          - "Instance ID: {{ lab_instance.instance_id }}"
+          - "Instance Type: {{ lab_instance.instance_type }}"
+          - "Instance State: {{ lab_instance.state.name }}"
+          - "Public IP: {{ lab_instance.public_ip_address }}"
+          - "Private IP: {{ lab_instance.private_ip_address }}"
+          - "Key Pair: {{ lab_instance.key_name }}"
+          - "Region: {{ aws_region }}"
+
+    - name: Publish EC2 provisioning artifacts
+      ansible.builtin.set_stats:
+        data:
+          aws_ec2_provision_success: true
+          aws_region: "{{ aws_region }}"
+          aws_instance_name: "{{ aws_instance_name }}"
+          aws_instance_id: "{{ lab_instance.instance_id }}"
+          aws_instance_type: "{{ lab_instance.instance_type }}"
+          aws_instance_state: "{{ lab_instance.state.name }}"
+          aws_public_ip: "{{ lab_instance.public_ip_address }}"
+          aws_private_ip: "{{ lab_instance.private_ip_address }}"
+          aws_vpc_id: "{{ aws_vpc_id }}"
+          aws_subnet_id: "{{ aws_subnet_id }}"
+          aws_security_group_id: "{{ aws_security_group_id }}"
+          aws_key_name: "{{ aws_key_name }}"
+          aws_ssh_user: ec2-user
+          aws_ec2_changed: "{{ (ec2_create.changed | default(false)) or (ec2_existing.changed | default(false)) }}"
+        per_host: false
