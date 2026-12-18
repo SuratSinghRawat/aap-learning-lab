@@ -1,0 +1,49 @@
+---
+- name: Install Nginx package
+  ansible.builtin.dnf:
+    name: "{{ nginx_package }}"
+    state: present
+
+- name: Create Nginx document directory
+  ansible.builtin.file:
+    path: "{{ nginx_document_root }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Deploy application homepage
+  ansible.builtin.template:
+    src: index.html.j2
+    dest: "{{ nginx_document_root }}/index.html"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Ensure Nginx is running and enabled
+  ansible.builtin.systemd_service:
+    name: "{{ nginx_service }}"
+    state: started
+    enabled: true
+
+- name: Validate Nginx configuration
+  ansible.builtin.command:
+    cmd: nginx -t
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Verify application health
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ nginx_port }}/"
+    status_code: 200
+    return_content: true
+  register: nginx_health
+  retries: 5
+  delay: 3
+  until: nginx_health.status | default(0) == 200
+  when: not ansible_check_mode
+
+- name: Display application health
+  ansible.builtin.debug:
+    msg: "Nginx HTTP status: {{ nginx_health.status }}"
+  when: not ansible_check_mode
