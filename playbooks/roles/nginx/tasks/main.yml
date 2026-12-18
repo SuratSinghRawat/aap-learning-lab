@@ -20,18 +20,53 @@
     group: root
     mode: "0644"
 
+- name: Deploy Nginx configuration
+  ansible.builtin.template:
+    src: nginx.conf.j2
+    dest: /etc/nginx/nginx.conf
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+    validate: "/usr/sbin/nginx -t -c %s"
+  register: nginx_config_result
+  notify: Reload Nginx
+
 - name: Ensure Nginx is running and enabled
   ansible.builtin.systemd_service:
     name: "{{ nginx_service }}"
     state: started
     enabled: true
 
+# - name: Validate Nginx configuration
+#   ansible.builtin.command:
+#     cmd: nginx -t
+#   changed_when: false
+#   when: not ansible_check_mode
 - name: Validate Nginx configuration
   ansible.builtin.command:
-    cmd: nginx -t
+    cmd: /usr/sbin/nginx -t
+  register: nginx_validation
   changed_when: false
-  when: not ansible_check_mode
 
+- name: Execute pending handlers
+  ansible.builtin.meta: flush_handlers
+  
+- name: Validate Nginx runtime variables
+  ansible.builtin.assert:
+    that:
+      - app_name | length > 0
+      - app_version | length > 0
+      - nginx_worker_connections | string is match('^[0-9]+$')
+      - nginx_worker_connections | int >= 128
+      - nginx_worker_connections | int <= 8192
+      - nginx_keepalive_timeout | string is match('^[0-9]+$')
+      - nginx_keepalive_timeout | int >= 10
+      - nginx_keepalive_timeout | int <= 300
+      - nginx_worker_processes | string is match('^(auto|[1-9][0-9]*)$')
+    fail_msg: "Invalid application or Nginx configuration variables."
+    success_msg: "Runtime variables validated successfully."
+    
 - name: Verify application health
   ansible.builtin.uri:
     url: "http://127.0.0.1:{{ nginx_port }}/"
@@ -43,7 +78,35 @@
   until: nginx_health.status | default(0) == 200
   when: not ansible_check_mode
 
+# - name: Display application health
+#   ansible.builtin.debug:
+#     msg: "Nginx HTTP status: {{ nginx_health.status }}"
+#   when: not ansible_check_mode
 - name: Display application health
   ansible.builtin.debug:
-    msg: "Nginx HTTP status: {{ nginx_health.status }}"
-  when: not ansible_check_mode
+    msg:
+      - "Application: {{ app_name }}"
+      - "Version: {{ app_version }}"
+      - "HTTP status: {{ nginx_health.status }}"
+      - "Worker connections: {{ nginx_worker_connections }}"
+      - "Configuration changed: {{ nginx_config_result.changed }}"
+      - "Homepage changed: {{ nginx_homepage_result.changed }}"
+      
+- name: Verify Nginx health endpoint
+  ansible.builtin.uri:
+    url: http://127.0.0.1:80/health
+    method: GET
+    status_code: 200
+    return_content: true
+  register: nginx_endpoint_health
+  retries: 5
+  delay: 3
+  until:
+    - nginx_endpoint_health.status | default(0) == 200
+    - nginx_endpoint_health.content | default('') | trim == 'healthy'
+    
+- name: Verify deployed application version
+  ansible.builtin.assert:
+    that:
+      - "('Application Version: ' ~ app_version) in nginx_health.content"
+    fail_msg: "Application version verification failed."
