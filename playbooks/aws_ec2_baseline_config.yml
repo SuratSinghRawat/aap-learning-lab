@@ -1,0 +1,105 @@
+---
+- name: Configure Dedicated AWS EC2 Learning Instance
+  hosts: project_AAP_Learning_Lab
+  gather_facts: false
+  become: false
+
+  vars:
+    baseline_packages:
+      - git
+      - unzip
+      - tree
+      - jq
+
+    baseline_directory: /opt/aap-lab
+
+  pre_tasks:
+    - name: Validate dedicated learning instance
+      ansible.builtin.assert:
+        that:
+          - expected_instance_id is defined
+          - instance_id | default('') == expected_instance_id
+          - tags.Project | default('') == 'AAP-Learning-Lab'
+          - tags.Environment | default('') == 'Learning'
+          - tags.ManagedBy | default('') == 'Ansible'
+          - tags.Purpose | default('') == 'AAP-EC2-Training'
+        fail_msg: "Unauthorized host detected. Aborting."
+        success_msg: "Dedicated learning instance validated."
+
+    - name: Wait for SSH connectivity
+      ansible.builtin.wait_for_connection:
+        timeout: 120
+
+    - name: Gather system facts
+      ansible.builtin.setup:
+
+    - name: Validate operating system
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['distribution'] == 'Amazon'
+          - ansible_facts['distribution_major_version'] == '2023'
+        fail_msg: "Unsupported operating system."
+
+  tasks:
+    - name: Install baseline packages
+      become: true
+      ansible.builtin.dnf:
+        name: "{{ baseline_packages }}"
+        state: present
+      register: package_result
+
+    - name: Create application directory
+      become: true
+      ansible.builtin.file:
+        path: "{{ baseline_directory }}"
+        state: directory
+        owner: ec2-user
+        group: ec2-user
+        mode: '0755'
+      register: directory_result
+
+    - name: Create managed configuration file
+      become: true
+      ansible.builtin.copy:
+        dest: "{{ baseline_directory }}/baseline.conf"
+        content: |
+          PROJECT=AAP-Learning-Lab
+          ENVIRONMENT=Learning
+          MANAGED_BY=Ansible
+          CONFIG_VERSION=1.0
+        owner: ec2-user
+        group: ec2-user
+        mode: '0644'
+      register: config_result
+
+    - name: Ensure SSH service is running and enabled
+      become: true
+      ansible.builtin.systemd_service:
+        name: sshd
+        state: started
+        enabled: true
+      register: service_result
+
+    - name: Display baseline configuration results
+      ansible.builtin.debug:
+        msg:
+          - "Host: {{ inventory_hostname }}"
+          - "Packages changed: {{ package_result.changed }}"
+          - "Directory changed: {{ directory_result.changed }}"
+          - "Configuration changed: {{ config_result.changed }}"
+          - "Service changed: {{ service_result.changed }}"
+
+    - name: Publish baseline configuration artifacts
+      ansible.builtin.set_stats:
+        data:
+          aws_baseline_success: true
+          aws_instance_id: "{{ instance_id }}"
+          aws_inventory_hostname: "{{ inventory_hostname }}"
+          aws_baseline_packages: "{{ baseline_packages }}"
+          aws_baseline_directory: "{{ baseline_directory }}"
+          aws_packages_changed: "{{ package_result.changed }}"
+          aws_directory_changed: "{{ directory_result.changed }}"
+          aws_config_changed: "{{ config_result.changed }}"
+          aws_service_changed: "{{ service_result.changed }}"
+        per_host: false
+      when: not ansible_check_mode
