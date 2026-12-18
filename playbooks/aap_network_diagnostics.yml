@@ -1,0 +1,40 @@
+---
+- name: Diagnose AAP Execution Environment Network
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    target_ip: "35.154.220.197"
+    target_port: 22
+
+  tasks:
+    - name: Discover execution environment public IP
+      ansible.builtin.uri:
+        url: https://checkip.amazonaws.com
+        return_content: true
+        timeout: 15
+      register: public_ip_result
+
+    - name: Display execution environment public IP
+      ansible.builtin.debug:
+        msg: "Public IP: {{ public_ip_result.content | trim }}"
+
+    - name: Test TCP connectivity to EC2
+      ansible.builtin.wait_for:
+        host: "{{ target_ip }}"
+        port: "{{ target_port }}"
+        state: started
+        connect_timeout: 5
+        timeout: 20
+      register: ssh_port_result
+      ignore_errors: true
+
+    - name: Publish network diagnostic artifacts
+      ansible.builtin.set_stats:
+        data:
+          aap_execution_public_ip: "{{ public_ip_result.content | trim }}"
+          aap_ssh_allowed_cidr: "{{ public_ip_result.content | trim }}/32"
+          aws_target_ip: "{{ target_ip }}"
+          aws_ssh_port_reachable: "{{ ssh_port_result is succeeded }}"
+        per_host: false
