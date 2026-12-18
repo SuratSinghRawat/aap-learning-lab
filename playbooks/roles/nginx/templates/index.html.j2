@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>{{ app_name }}</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background: #f1f5f9;
+            padding: 50px;
+        }
+        .container {
+            max-width: 700px;
+            margin: auto;
+            background: white;
+            padding: 30px;
+            border-radius: 10px;
+        }
+        h1 { color: #1e293b; }
+        .status { color: green; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>{{ app_name }}</h1>
+        <h2 class="status">Deployment Successful</h2>
+
+        <p>Environment: {{ app_environment }}</p>
+        <p>Application Version: {{ app_version }}</p>
+        <p>Server: {{ inventory_hostname }}</p>
+        <p>OS: {{ ansible_distribution }}</p>
+        <p>Managed By: {{ app_managed_by }}</p>
+    </div>
+</body>
+</html>
