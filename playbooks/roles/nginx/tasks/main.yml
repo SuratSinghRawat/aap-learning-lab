@@ -19,6 +19,7 @@
     owner: root
     group: root
     mode: "0644"
+  register: nginx_homepage_result
 
 - name: Deploy Nginx configuration
   ansible.builtin.template:
