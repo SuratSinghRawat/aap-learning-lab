@@ -42,5 +42,12 @@
           aws_nginx_hostname: "{{ inventory_hostname }}"
           aws_nginx_app_version: "{{ app_version }}"
           aws_nginx_http_status: "{{ nginx_health.status }}"
+          aws_nginx_app_name: "{{ app_name }}"
+          aws_nginx_app_environment: "{{ app_environment }}"          
+          aws_nginx_worker_connections: "{{ nginx_worker_connections }}"
+          aws_nginx_keepalive_timeout: "{{ nginx_keepalive_timeout }}"          
+          aws_nginx_config_changed: "{{ nginx_config_result.changed }}"
+          aws_nginx_homepage_changed: "{{ nginx_homepage_result.changed }}"          
+          aws_nginx_health_endpoint_status: "{{ nginx_endpoint_health.status }}"
         per_host: false
       when: not ansible_check_mode
