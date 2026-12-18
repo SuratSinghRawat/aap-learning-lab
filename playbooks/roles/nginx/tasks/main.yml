@@ -1,4 +1,19 @@
 ---
+- name: Validate Nginx runtime variables
+  ansible.builtin.assert:
+    that:
+      - app_name | length > 0
+      - app_version | length > 0
+      - nginx_worker_connections | string is match('^[0-9]+$')
+      - nginx_worker_connections | int >= 128
+      - nginx_worker_connections | int <= 8192
+      - nginx_keepalive_timeout | string is match('^[0-9]+$')
+      - nginx_keepalive_timeout | int >= 10
+      - nginx_keepalive_timeout | int <= 300
+      - nginx_worker_processes | string is match('^(auto|[1-9][0-9]*)$')
+    fail_msg: "Invalid application or Nginx configuration variables."
+    success_msg: "Runtime variables validated successfully."
+    
 - name: Install Nginx package
   ansible.builtin.dnf:
     name: "{{ nginx_package }}"
@@ -12,15 +27,6 @@
     group: root
     mode: "0755"
 
-- name: Deploy application homepage
-  ansible.builtin.template:
-    src: index.html.j2
-    dest: "{{ nginx_document_root }}/index.html"
-    owner: root
-    group: root
-    mode: "0644"
-  register: nginx_homepage_result
-
 - name: Deploy Nginx configuration
   ansible.builtin.template:
     src: nginx.conf.j2
@@ -32,6 +38,15 @@
     validate: "/usr/sbin/nginx -t -c %s"
   register: nginx_config_result
   notify: Reload Nginx
+
+- name: Deploy application homepage
+  ansible.builtin.template:
+    src: index.html.j2
+    dest: "{{ nginx_document_root }}/index.html"
+    owner: root
+    group: root
+    mode: "0644"
+  register: nginx_homepage_result
 
 - name: Ensure Nginx is running and enabled
   ansible.builtin.systemd_service:
@@ -52,22 +67,7 @@
 
 - name: Execute pending handlers
   ansible.builtin.meta: flush_handlers
-  
-- name: Validate Nginx runtime variables
-  ansible.builtin.assert:
-    that:
-      - app_name | length > 0
-      - app_version | length > 0
-      - nginx_worker_connections | string is match('^[0-9]+$')
-      - nginx_worker_connections | int >= 128
-      - nginx_worker_connections | int <= 8192
-      - nginx_keepalive_timeout | string is match('^[0-9]+$')
-      - nginx_keepalive_timeout | int >= 10
-      - nginx_keepalive_timeout | int <= 300
-      - nginx_worker_processes | string is match('^(auto|[1-9][0-9]*)$')
-    fail_msg: "Invalid application or Nginx configuration variables."
-    success_msg: "Runtime variables validated successfully."
-    
+      
 - name: Verify application health
   ansible.builtin.uri:
     url: "http://127.0.0.1:{{ nginx_port }}/"
