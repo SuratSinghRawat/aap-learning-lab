@@ -7,5 +7,10 @@ nginx_port: 80
 
 app_name: AAP Learning Lab
 app_environment: Learning
-app_version: "1.0"
+app_version: "4.0"
 app_managed_by: Ansible Automation Platform
+
+# Nginx server configuration
+nginx_worker_processes: auto
+nginx_worker_connections: 1024
+nginx_keepalive_timeout: 65
