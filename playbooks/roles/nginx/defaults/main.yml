@@ -1,0 +1,11 @@
+---
+nginx_package: nginx
+nginx_service: nginx
+
+nginx_document_root: /usr/share/nginx/html
+nginx_port: 80
+
+app_name: AAP Learning Lab
+app_environment: Learning
+app_version: "1.0"
+app_managed_by: Ansible Automation Platform
