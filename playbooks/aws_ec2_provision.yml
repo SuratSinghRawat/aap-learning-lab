@@ -223,4 +223,12 @@
           aws_key_name: "{{ aws_key_name }}"
           aws_ssh_user: ec2-user
           aws_ec2_changed: "{{ (ec2_create.changed | default(false)) or (ec2_existing.changed | default(false)) }}"
+
+          # Workflow integration variables
+          expected_instance_id: "{{ lab_instance.instance_id }}"
+          provisioned_instance_name: "{{ aws_instance_name }}"
+          provisioned_public_ip: "{{ lab_instance.public_ip_address }}"
+          provisioned_private_ip: "{{ lab_instance.private_ip_address }}"
+          
         per_host: false
+        aggregate: false
