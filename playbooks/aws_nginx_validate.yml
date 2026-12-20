@@ -1,0 +1,245 @@
+
+---
+- name: Independent Nginx post-deployment validation
+  hosts: all
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+
+  vars:
+    validation_nginx_port: 80
+    validation_nginx_service: nginx
+
+  tasks:
+
+    # Stage 1: Validate upstream artifacts
+
+    - name: Validate Nginx deployment artifacts
+      ansible.builtin.assert:
+        that:
+          - aws_nginx_deployment_success | default(false) | bool
+          - aws_nginx_identity_verified | default(false) | bool
+          - aws_nginx_workflow_deployment | default(false) | bool
+          - aws_nginx_instance_id is defined
+          - aws_nginx_app_version is defined
+          - aws_nginx_hostname is defined
+          - aws_nginx_http_status | default(0) | int == 200
+          - aws_nginx_health_endpoint_status | default(0) | int == 200
+        fail_msg: "Upstream Nginx deployment artifacts are invalid."
+        success_msg: "Nginx deployment artifacts validated successfully."
+
+    # Stage 2: Validate target inventory
+
+    - name: Validate target instance
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+          - expected_instance_id is defined
+          - instance_id is defined
+          - instance_id == expected_instance_id
+          - instance_id == aws_nginx_instance_id
+          - inventory_hostname == 'AAP-Lab-EC2-01'
+          - inventory_hostname == aws_nginx_hostname
+        fail_msg: "Post-deployment validation target mismatch."
+
+    - name: Verify SSH connectivity
+      ansible.builtin.wait_for_connection:
+        timeout: 120
+        sleep: 5
+
+    # Stage 3: Independently verify EC2 identity
+
+    - name: Generate IMDSv2 token
+      ansible.builtin.uri:
+        url: http://169.254.169.254/latest/api/token
+        method: PUT
+        headers:
+          X-aws-ec2-metadata-token-ttl-seconds: "60"
+        return_content: true
+        status_code: 200
+        use_proxy: false
+      register: validation_imds_token
+      no_log: true
+
+    - name: Retrieve actual EC2 instance ID
+      ansible.builtin.uri:
+        url: http://169.254.169.254/latest/meta-data/instance-id
+        method: GET
+        headers:
+          X-aws-ec2-metadata-token: "{{ validation_imds_token.content }}"
+        return_content: true
+        status_code: 200
+        use_proxy: false
+      register: validation_actual_instance
+      no_log: true
+
+    - name: Verify actual EC2 instance identity
+      ansible.builtin.assert:
+        that:
+          - validation_actual_instance.content | trim == expected_instance_id
+          - validation_actual_instance.content | trim == aws_nginx_instance_id
+        fail_msg: "Actual EC2 instance identity mismatch."
+
+    # Stage 4: Verify installed package
+
+    - name: Gather installed package information
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify Nginx package installation
+      ansible.builtin.assert:
+        that:
+          - "'nginx' in ansible_facts.packages"
+        fail_msg: "Nginx package is not installed."
+        success_msg: "Nginx package installation verified."
+
+    # Stage 5: Verify service status
+
+    - name: Gather service information
+      ansible.builtin.service_facts:
+
+    - name: Verify Nginx service is running and enabled
+      ansible.builtin.assert:
+        that:
+          - "'nginx.service' in ansible_facts.services"
+          - ansible_facts.services['nginx.service'].state == 'running'
+          - ansible_facts.services['nginx.service'].status == 'enabled'
+        fail_msg: "Nginx service is not running or enabled."
+        success_msg: "Nginx service is running and enabled."
+
+    # Stage 6: Verify configuration
+
+    - name: Validate Nginx configuration syntax
+      ansible.builtin.command:
+        cmd: /usr/sbin/nginx -t
+      register: validation_nginx_syntax
+      changed_when: false
+
+    - name: Retrieve complete Nginx configuration
+      ansible.builtin.command:
+        cmd: /usr/sbin/nginx -T
+      register: validation_nginx_config
+      changed_when: false
+
+    - name: Verify Nginx configuration parameters
+      ansible.builtin.assert:
+        that:
+          - >-
+            ('worker_connections ' ~
+            aws_nginx_worker_connections ~ ';')
+            in validation_nginx_config.stdout
+          - >-
+            ('keepalive_timeout ' ~
+            aws_nginx_keepalive_timeout ~ ';')
+            in validation_nginx_config.stdout
+        fail_msg: "Nginx configuration compliance failed."
+        success_msg: "Nginx configuration parameters verified."
+
+    # Stage 7: Verify application health
+
+    - name: Verify application homepage
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ validation_nginx_port }}/"
+        method: GET
+        status_code: 200
+        return_content: true
+        timeout: 10
+        use_proxy: false
+      register: validation_homepage
+      retries: 5
+      delay: 3
+      until: validation_homepage.status | default(0) | int == 200
+
+    - name: Verify application health endpoint
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ validation_nginx_port }}/health"
+        method: GET
+        status_code: 200
+        return_content: true
+        timeout: 10
+        use_proxy: false
+      register: validation_health
+      retries: 5
+      delay: 3
+      until:
+        - validation_health.status | default(0) | int == 200
+        - validation_health.content | default('') | trim == 'healthy'
+
+    # Stage 8: Verify application content
+
+    - name: Validate deployed application content
+      ansible.builtin.assert:
+        that:
+          - >-
+            ('Application Version: ' ~ aws_nginx_app_version)
+            in validation_homepage.content
+          - >-
+            ('Environment: ' ~ aws_nginx_app_environment)
+            in validation_homepage.content
+          - >-
+            aws_nginx_app_name in validation_homepage.content
+          - >-
+            ('Server: ' ~ aws_nginx_hostname)
+            in validation_homepage.content
+          - "'Deployment Successful' in validation_homepage.content"
+        fail_msg: "Deployed application content verification failed."
+        success_msg: "Application content verified successfully."
+
+    # Stage 9: Verify network accessibility from execution environment
+
+    - name: Verify application from AAP execution environment
+      ansible.builtin.uri:
+        url: "http://{{ ansible_host }}:{{ validation_nginx_port }}/"
+        method: GET
+        status_code: 200
+        return_content: true
+        timeout: 10
+        use_proxy: false
+      delegate_to: localhost
+      become: false
+      register: validation_external_http
+      retries: 5
+      delay: 3
+      until:
+        - validation_external_http.status | default(0) | int == 200
+        - >-
+          ('Application Version: ' ~ aws_nginx_app_version)
+          in (validation_external_http.content | default(''))
+
+    # Stage 10: Publish validation results
+
+    - name: Display post-deployment validation summary
+      ansible.builtin.debug:
+        msg:
+          - "Post-deployment validation successful"
+          - "Instance: {{ aws_nginx_instance_id }}"
+          - "Application: {{ aws_nginx_app_name }}"
+          - "Version: {{ aws_nginx_app_version }}"
+          - "Environment: {{ aws_nginx_app_environment }}"
+          - "Nginx service: Running and enabled"
+          - "Configuration syntax: Valid"
+          - "Configuration compliance: Passed"
+          - "Homepage status: {{ validation_homepage.status }}"
+          - "Health endpoint: {{ validation_health.content | trim }}"
+          - "External HTTP status: {{ validation_external_http.status }}"
+
+    - name: Publish post-deployment validation artifacts
+      ansible.builtin.set_stats:
+        data:
+          aws_validation_success: true
+          aws_validation_identity_verified: true
+          aws_validation_instance_id: "{{ instance_id }}"
+          aws_validation_hostname: "{{ inventory_hostname }}"
+          aws_validation_app_version: "{{ aws_nginx_app_version }}"
+          aws_validation_app_environment: "{{ aws_nginx_app_environment }}"
+          aws_validation_package_verified: true
+          aws_validation_service_running: true
+          aws_validation_service_enabled: true
+          aws_validation_config_valid: true
+          aws_validation_config_compliant: true
+          aws_validation_http_status: "{{ validation_homepage.status }}"
+          aws_validation_health_status: "{{ validation_health.status }}"
+          aws_validation_health_content: "{{ validation_health.content | trim }}"
+          aws_validation_external_http_status: "{{ validation_external_http.status }}"
+          aws_validation_content_verified: true
+        per_host: false
