@@ -1,0 +1,57 @@
+---
+- name: Demonstrate Ansible failure handling
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    simulate_failure: false
+    deployment_status: pending
+
+  tasks:
+
+    - name: Execute deployment simulation
+      block:
+
+        - name: Start deployment
+          ansible.builtin.debug:
+            msg: "Starting application deployment"
+
+        - name: Simulate deployment failure
+          ansible.builtin.fail:
+            msg: "Simulated deployment failure"
+          when: simulate_failure | bool
+
+        - name: Set successful deployment status
+          ansible.builtin.set_fact:
+            deployment_status: successful
+
+      rescue:
+
+        - name: Display failed task information
+          ansible.builtin.debug:
+            msg:
+              - "Failed task: {{ ansible_failed_task.name }}"
+              - "Error: {{ ansible_failed_result.msg }}"
+
+        - name: Simulate rollback
+          ansible.builtin.debug:
+            msg: "Restoring previous application version"
+
+        - name: Set recovery status
+          ansible.builtin.set_fact:
+            deployment_status: rolled_back
+
+      always:
+
+        - name: Display final deployment status
+          ansible.builtin.debug:
+            msg: "Final status: {{ deployment_status }}"
+
+        - name: Publish deployment artifacts
+          ansible.builtin.set_stats:
+            data:
+              demo_deployment_status: "{{ deployment_status }}"
+              demo_rollback_executed: >-
+                {{ deployment_status == 'rolled_back' }}
+            per_host: false
