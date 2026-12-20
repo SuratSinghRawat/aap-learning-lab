@@ -187,9 +187,28 @@
 
     # Stage 9: Verify network accessibility from execution environment
 
+    # - name: Verify application from AAP execution environment
+    #   ansible.builtin.uri:
+    #     url: "http://{{ ansible_host }}:{{ validation_nginx_port }}/"
+    #     method: GET
+    #     status_code: 200
+    #     return_content: true
+    #     timeout: 10
+    #     use_proxy: false
+    #   delegate_to: localhost
+    #   become: false
+    #   register: validation_external_http
+    #   retries: 5
+    #   delay: 3
+    #   until:
+    #     - validation_external_http.status | default(0) | int == 200
+    #     - >-
+    #       ('Application Version: ' ~ aws_nginx_app_version)
+    #       in (validation_external_http.content | default(''))
+
     - name: Verify application from AAP execution environment
       ansible.builtin.uri:
-        url: "http://{{ ansible_host }}:{{ validation_nginx_port }}/"
+        url: "http://{{ hostvars[inventory_hostname].ansible_host }}:{{ validation_nginx_port }}/"
         method: GET
         status_code: 200
         return_content: true
