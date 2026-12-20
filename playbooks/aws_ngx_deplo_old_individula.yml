@@ -1,0 +1,53 @@
+---
+- name: Deploy Nginx on dedicated AWS learning instance
+  hosts: all
+  gather_facts: false
+  become: true
+
+  pre_tasks:
+
+    - name: Validate dedicated learning instance
+      ansible.builtin.assert:
+        that:
+          - expected_instance_id is defined
+          - instance_id is defined
+          - instance_id == expected_instance_id
+          - inventory_hostname == 'AAP-Lab-EC2-01'
+        fail_msg: "Unauthorized target instance."
+
+    - name: Wait for SSH connectivity
+      ansible.builtin.wait_for_connection:
+        timeout: 120
+        sleep: 5
+
+    - name: Gather system facts
+      ansible.builtin.setup:
+
+    - name: Validate operating system
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution == 'Amazon'
+          - ansible_distribution_major_version == '2023'
+
+  roles:
+    - nginx
+
+  post_tasks:
+
+    - name: Publish Nginx deployment artifacts
+      ansible.builtin.set_stats:
+        data:
+          aws_nginx_deployment_success: true
+          aws_nginx_instance_id: "{{ instance_id }}"
+          aws_nginx_hostname: "{{ inventory_hostname }}"
+          aws_nginx_app_version: "{{ app_version }}"
+          aws_nginx_http_status: "{{ nginx_health.status }}"
+          aws_nginx_app_name: "{{ app_name }}"
+          aws_nginx_app_environment: "{{ app_environment }}"          
+          aws_nginx_worker_connections: "{{ nginx_worker_connections }}"
+          aws_nginx_keepalive_timeout: "{{ nginx_keepalive_timeout }}"          
+          aws_nginx_config_changed: "{{ nginx_config_result.changed }}"
+          aws_nginx_homepage_changed: "{{ nginx_homepage_result.changed }}"          
+          aws_nginx_health_endpoint_status: "{{ nginx_endpoint_health.status }}"
+        per_host: false
+      when: not ansible_check_mode
