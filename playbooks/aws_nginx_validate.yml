@@ -185,6 +185,32 @@
         fail_msg: "Deployed application content verification failed."
         success_msg: "Application content verified successfully."
 
+    - name: Identify AAP execution environment public IP
+      ansible.builtin.uri:
+        url: https://checkip.amazonaws.com/
+        method: GET
+        return_content: true
+        timeout: 15
+        use_proxy: false
+      delegate_to: localhost
+      become: false
+      register: aap_public_ip
+
+    - name: Display AAP public IP
+      ansible.builtin.debug:
+        msg: "AAP Public IP: {{ aap_public_ip.content | trim }}"
+
+    - name: Verify TCP connectivity from AAP to EC2
+      ansible.builtin.wait_for:
+        host: "{{ hostvars[inventory_hostname].ansible_host }}"
+        port: 80
+        state: started
+        connect_timeout: 5
+        timeout: 15
+      delegate_to: localhost
+      become: false
+      register: validation_tcp_connectivity
+  
     # Stage 9: Verify network accessibility from execution environment
 
     # - name: Verify application from AAP execution environment
