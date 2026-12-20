@@ -1,0 +1,134 @@
+---
+- name: Discover existing Nginx deployment
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    nginx_document_root: /usr/share/nginx/html
+    nginx_config_path: /etc/nginx/nginx.conf
+    nginx_local_url: http://127.0.0.1/
+    nginx_health_url: http://127.0.0.1/health
+
+  tasks:
+
+    - name: Ensure only one target host is selected
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+        fail_msg: "Discovery requires exactly one EC2 host."
+      run_once: true
+
+    - name: Verify target hostname
+      ansible.builtin.assert:
+        that:
+          - ansible_hostname == expected_hostname
+        fail_msg: "Unexpected target hostname."
+
+    - name: Gather service information
+      ansible.builtin.service_facts:
+
+    - name: Verify Nginx service is running
+      ansible.builtin.assert:
+        that:
+          - "'nginx.service' in ansible_facts.services"
+          - ansible_facts.services['nginx.service'].state == 'running'
+        fail_msg: "Nginx service is not running."
+
+    - name: Validate existing Nginx configuration
+      ansible.builtin.command:
+        cmd: nginx -t
+      register: nginx_config_test
+      changed_when: false
+
+    - name: Check existing Nginx configuration file
+      ansible.builtin.stat:
+        path: "{{ nginx_config_path }}"
+        checksum_algorithm: sha256
+      register: nginx_config_stat
+
+    - name: Check existing application homepage
+      ansible.builtin.stat:
+        path: "{{ nginx_document_root }}/index.html"
+        checksum_algorithm: sha256
+      register: nginx_homepage_stat
+
+    - name: Verify required deployment files
+      ansible.builtin.assert:
+        that:
+          - nginx_config_stat.stat.exists
+          - nginx_config_stat.stat.isreg | default(false)
+          - nginx_homepage_stat.stat.exists
+          - nginx_homepage_stat.stat.isreg | default(false)
+        fail_msg: "Required deployment files are missing."
+
+    - name: Retrieve existing application content
+      ansible.builtin.uri:
+        url: "{{ nginx_local_url }}"
+        method: GET
+        return_content: true
+        status_code: 200
+        use_proxy: false
+      register: nginx_existing_page
+
+    - name: Extract existing application version
+      ansible.builtin.set_fact:
+        discovered_versions: >-
+          {{
+            nginx_existing_page.content |
+            regex_findall(
+              'Application Version:\s*(?:<[^>]+>\s*)*([0-9][0-9A-Za-z._-]*)'
+            )
+          }}
+
+    - name: Validate discovered application version
+      ansible.builtin.assert:
+        that:
+          - discovered_versions | length == 1
+        fail_msg: "Unable to uniquely identify application version."
+
+    - name: Store existing application version
+      ansible.builtin.set_fact:
+        previous_app_version: "{{ discovered_versions | first }}"
+
+    - name: Verify existing application health
+      ansible.builtin.uri:
+        url: "{{ nginx_health_url }}"
+        method: GET
+        return_content: true
+        status_code: 200
+        use_proxy: false
+      register: nginx_existing_health
+
+    - name: Validate health response
+      ansible.builtin.assert:
+        that:
+          - nginx_existing_health.content | trim == 'healthy'
+        fail_msg: "Existing application is not healthy."
+
+    - name: Display existing deployment information
+      ansible.builtin.debug:
+        msg:
+          - "Hostname: {{ ansible_hostname }}"
+          - "Current version: {{ previous_app_version }}"
+          - "HTTP status: {{ nginx_existing_page.status }}"
+          - "Health status: {{ nginx_existing_health.content | trim }}"
+          - "Configuration: {{ nginx_config_path }}"
+          - "Document root: {{ nginx_document_root }}"
+
+    - name: Publish existing deployment artifacts
+      ansible.builtin.set_stats:
+        data:
+          aws_discovery_success: true
+          aws_discovery_hostname: "{{ ansible_hostname }}"
+          aws_previous_app_version: "{{ previous_app_version }}"
+          aws_previous_http_status: "{{ nginx_existing_page.status }}"
+          aws_previous_health_status: "{{ nginx_existing_health.status }}"
+          aws_previous_health_content: "{{ nginx_existing_health.content | trim }}"
+          aws_previous_config_path: "{{ nginx_config_path }}"
+          aws_previous_homepage_path: "{{ nginx_document_root }}/index.html"
+          aws_previous_config_checksum: "{{ nginx_config_stat.stat.checksum }}"
+          aws_previous_homepage_checksum: "{{ nginx_homepage_stat.stat.checksum }}"
+          aws_discovery_timestamp: "{{ ansible_date_time.iso8601 }}"
+        per_host: false
+        aggregate: false
