@@ -55,3 +55,10 @@
               demo_rollback_executed: >-
                 {{ deployment_status == 'rolled_back' }}
             per_host: false
+    
+    - name: Mark original deployment as failed
+      ansible.builtin.fail:
+        msg: >-
+          Deployment failed.
+          Previous application version restored successfully.
+      when: deployment_status == 'rolled_back'
