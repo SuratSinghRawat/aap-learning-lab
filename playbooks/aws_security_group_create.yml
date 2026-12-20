@@ -70,6 +70,11 @@
               - 22
             cidr_ip: "{{ aap_ssh_cidr }}"
             rule_desc: SSH from AAP execution environment
+          - proto: tcp
+            ports:
+              - 80
+            cidr_ip: "{{ aap_ssh_cidr }}"
+            rule_desc: Allow AAP post-deployment validation
 
         rules_egress:
           - proto: all
