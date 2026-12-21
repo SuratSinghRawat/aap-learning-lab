@@ -63,7 +63,7 @@
         use_proxy: false
         status_code: 200
       register: predeploy_imds_token
-      no_log: true
+      no_log: false
 
     - name: Retrieve actual EC2 instance ID
       ansible.builtin.uri:
@@ -75,7 +75,7 @@
         use_proxy: false
         status_code: 200
       register: predeploy_instance_identity
-      no_log: true
+      no_log: false
 
     - name: Verify target EC2 instance
       ansible.builtin.assert:
