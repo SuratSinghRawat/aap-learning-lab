@@ -1,0 +1,243 @@
+---
+- name: Verify Nginx deployment readiness
+  hosts: all
+  gather_facts: false
+  become: true
+
+  vars:
+    nginx_backup_root: /var/backups/aap/nginx
+    nginx_config_path: /etc/nginx/nginx.conf
+    nginx_app_path: /usr/share/nginx/html/index.html
+
+  tasks:
+
+    # --------------------------------------------------
+    # 1. Validate required backup artifacts
+    # --------------------------------------------------
+
+    - name: Validate required backup artifacts
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+          - aws_backup_success | default(false) | bool
+          - aws_backup_identity_verified | default(false) | bool
+          - aws_backup_integrity_verified | default(false) | bool
+          - aws_backup_instance_id is defined
+          - aws_backup_app_version is defined
+          - aws_backup_directory is defined
+          - aws_backup_nginx_config_path is defined
+          - aws_backup_app_path is defined
+          - aws_backup_metadata_path is defined
+          - aws_backup_nginx_config_checksum is defined
+          - aws_backup_app_checksum is defined
+          - app_version is defined
+        fail_msg: "Required backup artifacts are missing."
+
+    - name: Validate target application version
+      ansible.builtin.assert:
+        that:
+          - app_version | string is match('^[0-9]+(\.[0-9]+)*$')
+          - app_version is version(aws_backup_app_version, '>')
+        fail_msg: "Target version must be newer than backup version."
+
+    - name: Validate backup paths
+      ansible.builtin.assert:
+        that:
+          - aws_backup_directory is match('^/var/backups/aap/nginx/[0-9.]+_[0-9]{8}T[0-9]{6}Z$')
+          - aws_backup_nginx_config_path == aws_backup_directory + '/nginx.conf'
+          - aws_backup_app_path == aws_backup_directory + '/index.html'
+          - aws_backup_metadata_path == aws_backup_directory + '/backup_metadata.json'
+        fail_msg: "Invalid backup directory or file paths."
+
+    # --------------------------------------------------
+    # 2. Verify EC2 instance identity
+    # --------------------------------------------------
+
+    - name: Generate IMDSv2 token
+      ansible.builtin.uri:
+        url: http://169.254.169.254/latest/api/token
+        method: PUT
+        headers:
+          X-aws-ec2-metadata-token-ttl-seconds: "60"
+        return_content: true
+        use_proxy: false
+        status_code: 200
+      register: predeploy_imds_token
+      no_log: true
+
+    - name: Retrieve actual EC2 instance ID
+      ansible.builtin.uri:
+        url: http://169.254.169.254/latest/meta-data/instance-id
+        method: GET
+        headers:
+          X-aws-ec2-metadata-token: "{{ predeploy_imds_token.content }}"
+        return_content: true
+        use_proxy: false
+        status_code: 200
+      register: predeploy_instance_identity
+      no_log: true
+
+    - name: Verify target EC2 instance
+      ansible.builtin.assert:
+        that:
+          - predeploy_instance_identity.content | trim == aws_backup_instance_id
+        fail_msg: "Deployment target does not match backup instance."
+
+    # --------------------------------------------------
+    # 3. Verify backup files
+    # --------------------------------------------------
+
+    - name: Verify backed-up Nginx configuration
+      ansible.builtin.stat:
+        path: "{{ aws_backup_nginx_config_path }}"
+        checksum_algorithm: sha256
+      register: predeploy_backup_config
+
+    - name: Verify backed-up application
+      ansible.builtin.stat:
+        path: "{{ aws_backup_app_path }}"
+        checksum_algorithm: sha256
+      register: predeploy_backup_app
+
+    - name: Verify backup metadata file
+      ansible.builtin.stat:
+        path: "{{ aws_backup_metadata_path }}"
+      register: predeploy_backup_metadata
+
+    - name: Assert backup files and integrity
+      ansible.builtin.assert:
+        that:
+          - predeploy_backup_config.stat.isreg | default(false)
+          - predeploy_backup_app.stat.isreg | default(false)
+          - predeploy_backup_metadata.stat.isreg | default(false)
+          - predeploy_backup_config.stat.checksum == aws_backup_nginx_config_checksum
+          - predeploy_backup_app.stat.checksum == aws_backup_app_checksum
+        fail_msg: "Backup files are missing or corrupted."
+
+    # --------------------------------------------------
+    # 4. Validate backup metadata
+    # --------------------------------------------------
+
+    - name: Read backup metadata manifest
+      ansible.builtin.slurp:
+        src: "{{ aws_backup_metadata_path }}"
+      register: predeploy_metadata_raw
+
+    - name: Decode backup metadata
+      ansible.builtin.set_fact:
+        predeploy_metadata: >-
+          {{ predeploy_metadata_raw.content | b64decode | from_json }}
+
+    - name: Validate backup metadata values
+      ansible.builtin.assert:
+        that:
+          - predeploy_metadata.backup_status == 'verified'
+          - predeploy_metadata.instance_id == aws_backup_instance_id
+          - predeploy_metadata.app_version == aws_backup_app_version
+          - predeploy_metadata.backup_directory == aws_backup_directory
+          - predeploy_metadata.nginx_config.checksum == aws_backup_nginx_config_checksum
+          - predeploy_metadata.application.checksum == aws_backup_app_checksum
+          - predeploy_metadata.nginx_config.original_path == nginx_config_path
+          - predeploy_metadata.application.original_path == nginx_app_path
+        fail_msg: "Backup metadata validation failed."
+
+    # --------------------------------------------------
+    # 5. Detect configuration drift
+    # --------------------------------------------------
+
+    - name: Calculate current Nginx configuration checksum
+      ansible.builtin.stat:
+        path: "{{ nginx_config_path }}"
+        checksum_algorithm: sha256
+      register: predeploy_current_config
+
+    - name: Calculate current application checksum
+      ansible.builtin.stat:
+        path: "{{ nginx_app_path }}"
+        checksum_algorithm: sha256
+      register: predeploy_current_app
+
+    - name: Verify deployment has not changed since backup
+      ansible.builtin.assert:
+        that:
+          - predeploy_current_config.stat.checksum | default('missing') == aws_backup_nginx_config_checksum
+          - predeploy_current_app.stat.checksum | default('missing') == aws_backup_app_checksum
+        fail_msg: "Configuration drift detected after backup."
+
+    # --------------------------------------------------
+    # 6. Verify existing service health
+    # --------------------------------------------------
+
+    - name: Verify Nginx service is active
+      ansible.builtin.command:
+        cmd: systemctl is-active nginx
+      register: predeploy_nginx_service
+      changed_when: false
+
+    - name: Validate current Nginx configuration
+      ansible.builtin.command:
+        cmd: nginx -t
+      changed_when: false
+
+    - name: Verify existing application homepage
+      ansible.builtin.uri:
+        url: http://127.0.0.1/
+        return_content: true
+        status_code: 200
+        use_proxy: false
+      register: predeploy_homepage
+
+    - name: Verify existing health endpoint
+      ansible.builtin.uri:
+        url: http://127.0.0.1/health
+        return_content: true
+        status_code: 200
+        use_proxy: false
+      register: predeploy_health
+
+    - name: Assert current application is healthy
+      ansible.builtin.assert:
+        that:
+          - predeploy_nginx_service.stdout | trim == 'active'
+          - predeploy_health.content | trim == 'healthy'
+          - ('Application Version: ' + aws_backup_app_version) in predeploy_homepage.content
+        fail_msg: "Existing application is unhealthy or version mismatch detected."
+
+    # --------------------------------------------------
+    # 7. Display deployment readiness
+    # --------------------------------------------------
+
+    - name: Display deployment readiness summary
+      ansible.builtin.debug:
+        msg:
+          - "Pre-deployment validation successful"
+          - "Instance: {{ aws_backup_instance_id }}"
+          - "Current version: {{ aws_backup_app_version }}"
+          - "Target version: {{ app_version }}"
+          - "Backup directory: {{ aws_backup_directory }}"
+          - "Backup integrity: Verified"
+          - "Configuration drift: Not detected"
+          - "Rollback readiness: Verified"
+          - "Deployment authorized by safety checks"
+
+    # --------------------------------------------------
+    # 8. Publish deployment readiness artifacts
+    # --------------------------------------------------
+
+    - name: Publish pre-deployment artifacts
+      ansible.builtin.set_stats:
+        data:
+          aws_predeploy_success: true
+          aws_predeploy_identity_verified: true
+          aws_predeploy_backup_verified: true
+          aws_predeploy_metadata_verified: true
+          aws_predeploy_drift_detected: false
+          aws_predeploy_existing_health_verified: true
+          aws_predeploy_rollback_ready: true
+          aws_predeploy_instance_id: "{{ aws_backup_instance_id }}"
+          aws_predeploy_hostname: "{{ inventory_hostname }}"
+          aws_predeploy_previous_version: "{{ aws_backup_app_version }}"
+          aws_predeploy_target_version: "{{ app_version }}"
+          aws_predeploy_backup_directory: "{{ aws_backup_directory }}"
+        per_host: false
+        aggregate: false
