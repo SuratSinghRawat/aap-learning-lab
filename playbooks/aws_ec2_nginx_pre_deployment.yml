@@ -200,7 +200,7 @@
         that:
           - predeploy_nginx_service.stdout | trim == 'active'
           - predeploy_health.content | trim == 'healthy'
-          - ('Application Version: ' + aws_backup_app_version) in predeploy_homepage.content
+          - "('Application Version: ' + aws_backup_app_version) in predeploy_homepage.content"
         fail_msg: "Existing application is unhealthy or version mismatch detected."
 
     # --------------------------------------------------
