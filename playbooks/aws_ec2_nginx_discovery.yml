@@ -1,0 +1,234 @@
+---
+- name: Discover existing Nginx application deployment
+  hosts: all
+  gather_facts: false
+  become: true
+
+  vars:
+    nginx_config_path: /etc/nginx/nginx.conf
+    nginx_app_path: /usr/share/nginx/html/index.html
+
+    nginx_local_url: http://127.0.0.1/
+    nginx_health_url: http://127.0.0.1/health
+
+    app_version_pattern: 'Application Version:\s*([0-9]+(?:\.[0-9]+)*)\s*</p>'
+
+  tasks:
+
+    # --------------------------------------------------
+    # 1. Validate input parameters
+    # --------------------------------------------------
+
+    - name: Validate discovery input parameters
+      ansible.builtin.assert:
+        that:
+          - expected_instance_id is defined
+          - expected_instance_id | default('') | length > 0
+        fail_msg: "Expected EC2 instance ID is required."
+
+    # --------------------------------------------------
+    # 2. Verify SSH connectivity
+    # --------------------------------------------------
+
+    - name: Verify SSH connectivity
+      ansible.builtin.wait_for_connection:
+        timeout: 60
+        sleep: 5
+
+    # --------------------------------------------------
+    # 3. Verify EC2 instance identity
+    # --------------------------------------------------
+
+    - name: Generate IMDSv2 token
+      ansible.builtin.uri:
+        url: http://169.254.169.254/latest/api/token
+        method: PUT
+        headers:
+          X-aws-ec2-metadata-token-ttl-seconds: "60"
+        return_content: true
+        use_proxy: false
+        status_code: 200
+      register: discovery_imds_token
+      no_log: true
+
+    - name: Retrieve actual EC2 instance ID
+      ansible.builtin.uri:
+        url: http://169.254.169.254/latest/meta-data/instance-id
+        method: GET
+        headers:
+          X-aws-ec2-metadata-token: "{{ discovery_imds_token.content }}"
+        return_content: true
+        use_proxy: false
+        status_code: 200
+      register: discovery_instance_identity
+      no_log: true
+
+    - name: Verify actual EC2 instance identity
+      ansible.builtin.assert:
+        that:
+          - discovery_instance_identity.content | trim == expected_instance_id
+        fail_msg: "EC2 instance identity mismatch."
+        success_msg: "Correct EC2 instance verified."
+
+    # --------------------------------------------------
+    # 4. Discover existing configuration
+    # --------------------------------------------------
+
+    - name: Discover existing Nginx configuration
+      ansible.builtin.stat:
+        path: "{{ nginx_config_path }}"
+        checksum_algorithm: sha256
+        get_checksum: true
+      register: existing_nginx_config
+
+    - name: Discover existing application file
+      ansible.builtin.stat:
+        path: "{{ nginx_app_path }}"
+        checksum_algorithm: sha256
+        get_checksum: true
+      register: existing_application
+
+    - name: Verify existing deployment files
+      ansible.builtin.assert:
+        that:
+          - existing_nginx_config.stat.exists
+          - existing_nginx_config.stat.isreg | default(false)
+          - existing_application.stat.exists
+          - existing_application.stat.isreg | default(false)
+        fail_msg: "Existing deployment files are missing or invalid."
+
+    # --------------------------------------------------
+    # 5. Read existing application content
+    # --------------------------------------------------
+
+    - name: Read existing application content
+      ansible.builtin.slurp:
+        src: "{{ nginx_app_path }}"
+      register: existing_application_content
+
+    - name: Decode existing application content
+      ansible.builtin.set_fact:
+        existing_application_html: >-
+          {{ existing_application_content.content | b64decode }}
+
+    # --------------------------------------------------
+    # 6. Extract existing application version
+    # --------------------------------------------------
+
+    - name: Extract existing application version
+      ansible.builtin.set_fact:
+        existing_version_matches: >-
+          {{
+            existing_application_html
+            | regex_findall(app_version_pattern)
+          }}
+
+    - name: Validate discovered application version
+      ansible.builtin.assert:
+        that:
+          - existing_version_matches | length == 1
+        fail_msg: "Unable to uniquely identify the deployed version."
+
+    - name: Set existing application version
+      ansible.builtin.set_fact:
+        existing_app_version: "{{ existing_version_matches | first }}"
+
+    # --------------------------------------------------
+    # 7. Validate existing Nginx configuration
+    # --------------------------------------------------
+
+    - name: Validate existing Nginx configuration
+      ansible.builtin.command:
+        cmd: nginx -t
+      register: existing_nginx_config_test
+      changed_when: false
+
+    # --------------------------------------------------
+    # 8. Verify existing application health
+    # --------------------------------------------------
+
+    - name: Verify existing application HTTP response
+      ansible.builtin.uri:
+        url: "{{ nginx_local_url }}"
+        method: GET
+        return_content: true
+        status_code: 200
+        use_proxy: false
+      register: existing_http_response
+
+    - name: Verify served application version
+      ansible.builtin.assert:
+        that:
+          - >-
+            (existing_http_response.content
+            | regex_findall(app_version_pattern))
+            == [existing_app_version]
+        fail_msg: "Served version differs from the application file."
+
+    - name: Verify existing application health endpoint
+      ansible.builtin.uri:
+        url: "{{ nginx_health_url }}"
+        method: GET
+        return_content: true
+        status_code: 200
+        use_proxy: false
+      register: existing_health_response
+
+    - name: Validate existing health response
+      ansible.builtin.assert:
+        that:
+          - existing_health_response.content | trim == 'healthy'
+        fail_msg: "Existing application is not healthy."
+
+    # --------------------------------------------------
+    # 9. Display discovery summary
+    # --------------------------------------------------
+
+    - name: Display existing deployment information
+      ansible.builtin.debug:
+        msg:
+          - "Instance ID: {{ discovery_instance_identity.content | trim }}"
+          - "Inventory hostname: {{ inventory_hostname }}"
+          - "Existing version: {{ existing_app_version }}"
+          - "Nginx checksum: {{ existing_nginx_config.stat.checksum }}"
+          - "Application checksum: {{ existing_application.stat.checksum }}"
+          - "HTTP status: {{ existing_http_response.status }}"
+          - "Health: {{ existing_health_response.content | trim }}"
+
+    # --------------------------------------------------
+    # 10. Publish discovery artifacts
+    # --------------------------------------------------
+
+    - name: Publish existing deployment discovery artifacts
+      ansible.builtin.set_stats:
+        data:
+          aws_discovery_success: true
+          aws_discovery_identity_verified: true
+
+          aws_discovery_instance_id: >-
+            {{ discovery_instance_identity.content | trim }}
+
+          aws_discovery_hostname: "{{ inventory_hostname }}"
+
+          aws_existing_deployment_found: true
+          aws_existing_app_version: "{{ existing_app_version }}"
+
+          aws_existing_nginx_config_path: "{{ nginx_config_path }}"
+          aws_existing_app_path: "{{ nginx_app_path }}"
+
+          aws_existing_nginx_config_checksum: >-
+            {{ existing_nginx_config.stat.checksum }}
+
+          aws_existing_app_checksum: >-
+            {{ existing_application.stat.checksum }}
+
+          aws_existing_nginx_config_valid: true
+
+          aws_existing_http_status: "{{ existing_http_response.status }}"
+          aws_existing_health_status: "{{ existing_health_response.status }}"
+
+          aws_existing_health_content: >-
+            {{ existing_health_response.content | trim }}
+
+        per_host: false
+        aggregate: false
