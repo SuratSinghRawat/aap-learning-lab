@@ -1,0 +1,273 @@
+---
+- name: Backup existing Nginx application deployment
+  hosts: all
+  gather_facts: false
+  become: true
+
+  vars:
+    nginx_backup_root: /var/backups/aap/nginx
+
+  tasks:
+
+    # --------------------------------------------------
+    # 1. Validate discovery artifacts
+    # --------------------------------------------------
+
+    - name: Validate required discovery artifacts
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+          - aws_discovery_success | default(false) | bool
+          - aws_discovery_identity_verified | default(false) | bool
+          - aws_discovery_instance_id is defined
+          - aws_existing_deployment_found | default(false) | bool
+          - aws_existing_app_version is defined
+          - aws_existing_nginx_config_path is defined
+          - aws_existing_app_path is defined
+          - aws_existing_nginx_config_checksum is defined
+          - aws_existing_app_checksum is defined
+        fail_msg: "Required discovery artifacts are missing."
+
+    - name: Validate backup input values
+      ansible.builtin.assert:
+        that:
+          - aws_existing_app_version is match('^[0-9]+(\.[0-9]+)*$')
+          - aws_existing_nginx_config_path == '/etc/nginx/nginx.conf'
+          - aws_existing_app_path == '/usr/share/nginx/html/index.html'
+        fail_msg: "Invalid backup input values."
+
+    # --------------------------------------------------
+    # 2. Verify EC2 instance identity
+    # --------------------------------------------------
+
+    - name: Generate IMDSv2 token
+      ansible.builtin.uri:
+        url: http://169.254.169.254/latest/api/token
+        method: PUT
+        headers:
+          X-aws-ec2-metadata-token-ttl-seconds: "60"
+        return_content: true
+        use_proxy: false
+        status_code: 200
+      register: backup_imds_token
+      no_log: true
+
+    - name: Retrieve actual EC2 instance ID
+      ansible.builtin.uri:
+        url: http://169.254.169.254/latest/meta-data/instance-id
+        method: GET
+        headers:
+          X-aws-ec2-metadata-token: "{{ backup_imds_token.content }}"
+        return_content: true
+        use_proxy: false
+        status_code: 200
+      register: backup_instance_identity
+      no_log: true
+
+    - name: Verify backup target instance
+      ansible.builtin.assert:
+        that:
+          - backup_instance_identity.content | trim == aws_discovery_instance_id
+        fail_msg: "Backup target instance identity mismatch."
+
+    # --------------------------------------------------
+    # 3. Verify existing files before backup
+    # --------------------------------------------------
+
+    - name: Retrieve current Nginx configuration checksum
+      ansible.builtin.stat:
+        path: "{{ aws_existing_nginx_config_path }}"
+        checksum_algorithm: sha256
+      register: backup_source_config
+
+    - name: Retrieve current application checksum
+      ansible.builtin.stat:
+        path: "{{ aws_existing_app_path }}"
+        checksum_algorithm: sha256
+      register: backup_source_app
+
+    - name: Verify deployment has not changed since discovery
+      ansible.builtin.assert:
+        that:
+          - backup_source_config.stat.isreg | default(false)
+          - backup_source_app.stat.isreg | default(false)
+          - backup_source_config.stat.checksum == aws_existing_nginx_config_checksum
+          - backup_source_app.stat.checksum == aws_existing_app_checksum
+        fail_msg: "Deployment changed after discovery. Run discovery again."
+
+    # --------------------------------------------------
+    # 4. Generate backup timestamp and directory
+    # --------------------------------------------------
+
+    - name: Generate UTC backup timestamp
+      ansible.builtin.command:
+        cmd: date -u +%Y%m%dT%H%M%SZ
+      register: backup_timestamp
+      changed_when: false
+
+    - name: Set backup directory path
+      ansible.builtin.set_fact:
+        nginx_backup_directory: >-
+          {{ nginx_backup_root }}/{{ aws_existing_app_version }}_{{ backup_timestamp.stdout }}
+
+    - name: Create backup root directory
+      ansible.builtin.file:
+        path: "{{ nginx_backup_root }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Create unique timestamped backup directory
+      ansible.builtin.command:
+        argv:
+          - mkdir
+          - -m
+          - '0700'
+          - "{{ nginx_backup_directory }}"
+
+    # --------------------------------------------------
+    # 5. Create backup files
+    # --------------------------------------------------
+
+    - name: Backup existing Nginx configuration
+      ansible.builtin.copy:
+        src: "{{ aws_existing_nginx_config_path }}"
+        dest: "{{ nginx_backup_directory }}/nginx.conf"
+        remote_src: true
+        owner: "{{ backup_source_config.stat.uid }}"
+        group: "{{ backup_source_config.stat.gid }}"
+        mode: preserve
+
+    - name: Backup existing application homepage
+      ansible.builtin.copy:
+        src: "{{ aws_existing_app_path }}"
+        dest: "{{ nginx_backup_directory }}/index.html"
+        remote_src: true
+        owner: "{{ backup_source_app.stat.uid }}"
+        group: "{{ backup_source_app.stat.gid }}"
+        mode: preserve
+
+    # --------------------------------------------------
+    # 6. Calculate backup checksums
+    # --------------------------------------------------
+
+    - name: Calculate backup Nginx configuration checksum
+      ansible.builtin.stat:
+        path: "{{ nginx_backup_directory }}/nginx.conf"
+        checksum_algorithm: sha256
+      register: backup_config_file
+
+    - name: Calculate backup application checksum
+      ansible.builtin.stat:
+        path: "{{ nginx_backup_directory }}/index.html"
+        checksum_algorithm: sha256
+      register: backup_app_file
+
+    # --------------------------------------------------
+    # 7. Verify backup integrity
+    # --------------------------------------------------
+
+    - name: Verify backup files against discovery checksums
+      ansible.builtin.assert:
+        that:
+          - backup_config_file.stat.checksum == aws_existing_nginx_config_checksum
+          - backup_app_file.stat.checksum == aws_existing_app_checksum
+          - backup_config_file.stat.mode == backup_source_config.stat.mode
+          - backup_app_file.stat.mode == backup_source_app.stat.mode
+          - backup_config_file.stat.uid == backup_source_config.stat.uid
+          - backup_app_file.stat.uid == backup_source_app.stat.uid
+          - backup_config_file.stat.gid == backup_source_config.stat.gid
+          - backup_app_file.stat.gid == backup_source_app.stat.gid
+        fail_msg: "Backup integrity verification failed."
+        success_msg: "Backup checksums, ownership and permissions verified."
+
+    # --------------------------------------------------
+    # 8. Generate backup metadata
+    # --------------------------------------------------
+
+    - name: Prepare backup metadata
+      ansible.builtin.set_fact:
+        nginx_backup_metadata:
+          backup_status: verified
+          backup_timestamp: "{{ backup_timestamp.stdout }}"
+          instance_id: "{{ backup_instance_identity.content | trim }}"
+          hostname: "{{ inventory_hostname }}"
+          app_version: "{{ aws_existing_app_version }}"
+          backup_directory: "{{ nginx_backup_directory }}"
+
+          nginx_config:
+            original_path: "{{ aws_existing_nginx_config_path }}"
+            backup_path: "{{ nginx_backup_directory }}/nginx.conf"
+            checksum: "{{ backup_config_file.stat.checksum }}"
+            owner: "{{ backup_source_config.stat.uid }}"
+            group: "{{ backup_source_config.stat.gid }}"
+            mode: "{{ backup_source_config.stat.mode }}"
+
+          application:
+            original_path: "{{ aws_existing_app_path }}"
+            backup_path: "{{ nginx_backup_directory }}/index.html"
+            checksum: "{{ backup_app_file.stat.checksum }}"
+            owner: "{{ backup_source_app.stat.uid }}"
+            group: "{{ backup_source_app.stat.gid }}"
+            mode: "{{ backup_source_app.stat.mode }}"
+
+    - name: Write backup metadata manifest
+      ansible.builtin.copy:
+        content: "{{ nginx_backup_metadata | to_nice_json }}"
+        dest: "{{ nginx_backup_directory }}/backup_metadata.json"
+        owner: root
+        group: root
+        mode: '0600'
+
+    # --------------------------------------------------
+    # 9. Display backup summary
+    # --------------------------------------------------
+
+    - name: Display backup summary
+      ansible.builtin.debug:
+        msg:
+          - "Backup successful"
+          - "Instance: {{ backup_instance_identity.content | trim }}"
+          - "Application version: {{ aws_existing_app_version }}"
+          - "Backup directory: {{ nginx_backup_directory }}"
+          - "Configuration checksum: {{ backup_config_file.stat.checksum }}"
+          - "Application checksum: {{ backup_app_file.stat.checksum }}"
+          - "Backup integrity verified"
+
+    # --------------------------------------------------
+    # 10. Publish backup artifacts
+    # --------------------------------------------------
+
+    - name: Publish backup artifacts for downstream workflow
+      ansible.builtin.set_stats:
+        data:
+          aws_backup_success: true
+          aws_backup_identity_verified: true
+          aws_backup_integrity_verified: true
+
+          aws_backup_instance_id: >-
+            {{ backup_instance_identity.content | trim }}
+
+          aws_backup_hostname: "{{ inventory_hostname }}"
+          aws_backup_app_version: "{{ aws_existing_app_version }}"
+          aws_backup_timestamp: "{{ backup_timestamp.stdout }}"
+          aws_backup_directory: "{{ nginx_backup_directory }}"
+
+          aws_backup_nginx_config_path: >-
+            {{ nginx_backup_directory }}/nginx.conf
+
+          aws_backup_app_path: >-
+            {{ nginx_backup_directory }}/index.html
+
+          aws_backup_metadata_path: >-
+            {{ nginx_backup_directory }}/backup_metadata.json
+
+          aws_backup_nginx_config_checksum: >-
+            {{ backup_config_file.stat.checksum }}
+
+          aws_backup_app_checksum: >-
+            {{ backup_app_file.stat.checksum }}
+
+        per_host: false
+        aggregate: false
