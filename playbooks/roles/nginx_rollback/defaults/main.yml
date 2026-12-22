@@ -1,0 +1,18 @@
+---
+rollback_authorized: false
+
+rollback_expected_version: "8.0"
+rollback_target_version: "7.1"
+
+rollback_backup_directory: >-
+  /var/backups/aap/nginx/7.1_20261221T073900Z
+
+rollback_nginx_config: /etc/nginx/nginx.conf
+
+rollback_application_file: /usr/share/nginx/html/index.html
+
+rollback_metadata_file: >-
+  {{ rollback_backup_directory }}/backup_metadata.json
+
+rollback_local_url: http://127.0.0.1/
+rollback_health_url: http://127.0.0.1/health
