@@ -1,0 +1,124 @@
+---
+- name: Authorize independent post-upgrade validation
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Validate release contract
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == 'AAP-Lab-EC2-01'
+          - aws_predeploy_success | default(false) | bool
+          - aws_predeploy_identity_verified | default(false) | bool
+          - aws_predeploy_rollback_ready | default(false) | bool
+          - aws_upgrade_success | default(false) | bool
+          - aws_upgrade_status == 'successful'
+          - not (aws_upgrade_rollback_required | bool)
+          - aws_upgrade_instance_id == expected_instance_id
+          - aws_predeploy_instance_id == expected_instance_id
+          - aws_upgrade_target_version | string == app_version | string
+          - aws_upgrade_previous_version | string == aws_predeploy_previous_version | string
+          - aws_upgrade_target_version | string == aws_predeploy_target_version | string
+          - aws_upgrade_backup_directory == aws_predeploy_backup_directory
+          - aws_upgrade_backup_directory is match('^/var/backups/aap/nginx/[0-9.]+_[0-9]{8}T[0-9]{6}Z$')
+          - aws_upgrade_nginx_config_checksum is match('^[a-f0-9]{64}$')
+          - aws_upgrade_app_checksum is match('^[a-f0-9]{64}$')
+          - aws_backup_nginx_config_checksum is match('^[a-f0-9]{64}$')
+          - aws_backup_app_checksum is match('^[a-f0-9]{64}$')
+          - app_name is defined
+          - app_environment is defined
+          - nginx_worker_connections | int > 0
+          - nginx_keepalive_timeout | int > 0
+
+- ansible.builtin.import_playbook: aws_nginx_validate.yml
+  vars:
+    validation_suppress_generic_stats: true
+    validation_contract:
+      deployment_success: "{{ aws_upgrade_success }}"
+      identity_verified: "{{ aws_predeploy_identity_verified }}"
+      workflow_deployment: true
+      instance_id: "{{ aws_upgrade_instance_id }}"
+      hostname: "{{ aws_predeploy_hostname }}"
+      app_version: "{{ aws_upgrade_target_version }}"
+      app_name: "{{ app_name }}"
+      app_environment: "{{ app_environment }}"
+      worker_connections: "{{ nginx_worker_connections }}"
+      keepalive_timeout: "{{ nginx_keepalive_timeout }}"
+      http_status: "{{ aws_upgrade_http_status }}"
+      health_endpoint_status: "{{ aws_upgrade_health_status }}"
+
+- name: Verify release and rollback file integrity
+  hosts: all
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Calculate SHA256 checksums independently
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+        checksum_algorithm: sha256
+        follow: false
+      loop:
+        - {path: /etc/nginx/nginx.conf, expected: "{{ aws_upgrade_nginx_config_checksum }}"}
+        - {path: /usr/share/nginx/html/index.html, expected: "{{ aws_upgrade_app_checksum }}"}
+        - {path: "{{ aws_upgrade_backup_directory }}/nginx.conf", expected: "{{ aws_backup_nginx_config_checksum }}"}
+        - {path: "{{ aws_upgrade_backup_directory }}/index.html", expected: "{{ aws_backup_app_checksum }}"}
+      register: postupgrade_files
+
+    - name: Assert live and backup file integrity
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isreg | default(false)
+          - item.stat.checksum | default('') == item.item.expected
+        fail_msg: "Integrity verification failed: {{ item.item.path }}"
+      loop: "{{ postupgrade_files.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+
+    - name: Read rollback metadata
+      ansible.builtin.slurp:
+        src: "{{ aws_upgrade_backup_directory }}/backup_metadata.json"
+      register: postupgrade_manifest_raw
+
+    - name: Decode rollback metadata
+      ansible.builtin.set_fact:
+        postupgrade_manifest: "{{ postupgrade_manifest_raw.content | b64decode | from_json }}"
+
+    - name: Verify rollback metadata against trusted artifacts
+      ansible.builtin.assert:
+        that:
+          - postupgrade_manifest.backup_status == 'verified'
+          - postupgrade_manifest.instance_id == expected_instance_id
+          - postupgrade_manifest.app_version | string == aws_upgrade_previous_version | string
+          - postupgrade_manifest.backup_directory == aws_upgrade_backup_directory
+          - postupgrade_manifest.nginx_config.checksum == aws_backup_nginx_config_checksum
+          - postupgrade_manifest.application.checksum == aws_backup_app_checksum
+          - postupgrade_manifest.nginx_config.original_path == '/etc/nginx/nginx.conf'
+          - postupgrade_manifest.application.original_path == '/usr/share/nginx/html/index.html'
+          - postupgrade_manifest.nginx_config.backup_path == aws_upgrade_backup_directory ~ '/nginx.conf'
+          - postupgrade_manifest.application.backup_path == aws_upgrade_backup_directory ~ '/index.html'
+
+    - name: Publish release acceptance artifacts
+      ansible.builtin.set_stats:
+        per_host: false
+        aggregate: false
+        data:
+          aws_postupgrade_success: true
+          aws_postupgrade_identity_verified: true
+          aws_postupgrade_service_verified: true
+          aws_postupgrade_config_valid: true
+          aws_postupgrade_config_compliant: true
+          aws_postupgrade_version_verified: true
+          aws_postupgrade_config_integrity_verified: true
+          aws_postupgrade_app_integrity_verified: true
+          aws_postupgrade_backup_integrity_verified: true
+          aws_postupgrade_instance_id: "{{ expected_instance_id }}"
+          aws_postupgrade_previous_version: "{{ aws_upgrade_previous_version }}"
+          aws_postupgrade_current_version: "{{ aws_upgrade_target_version }}"
+          aws_postupgrade_http_status: "{{ validation_homepage.status }}"
+          aws_postupgrade_health_status: "{{ validation_health.status }}"
+          aws_postupgrade_external_http_status: "{{ validation_external_http.status }}"
+          aws_postupgrade_rollback_required: false
+          aws_postupgrade_release_status: validated
