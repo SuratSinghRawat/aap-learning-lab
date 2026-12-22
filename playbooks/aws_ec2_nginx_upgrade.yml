@@ -1,0 +1,128 @@
+---
+# Safety gate: reject missing or mismatched upstream artifacts.
+- name: Validate upgrade authorization
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Validate upstream readiness and dedicated target
+      ansible.builtin.assert:
+        that:
+          - not ansible_check_mode
+          - ansible_play_hosts_all | length == 1
+          - inventory_hostname == 'AAP-Lab-EC2-01'
+          - aws_predeploy_success | default(false) | bool
+          - aws_predeploy_identity_verified | default(false) | bool
+          - aws_predeploy_backup_verified | default(false) | bool
+          - aws_predeploy_metadata_verified | default(false) | bool
+          - not (aws_predeploy_drift_detected | default(true) | bool)
+          - aws_predeploy_existing_health_verified | default(false) | bool
+          - aws_predeploy_rollback_ready | default(false) | bool
+          - aws_predeploy_hostname == inventory_hostname
+          - aws_predeploy_instance_id == instance_id
+          - aws_predeploy_instance_id == expected_instance_id
+          - aws_predeploy_instance_id == aws_backup_instance_id
+          - aws_predeploy_previous_version | string == aws_backup_app_version | string
+          - aws_predeploy_target_version | string == app_version | string
+          - aws_predeploy_backup_directory == aws_backup_directory
+          - not (simulate_failure | default(false) | bool)
+        fail_msg: Upgrade authorization failed. No deployment changes made.
+
+# Reuse the existing read-only safety checks on the same target.
+- ansible.builtin.import_playbook: aws_ec2_nginx_pre_deployment.yml
+
+- name: Upgrade existing Nginx application
+  hosts: all
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  pre_tasks:
+    - name: Gather system facts
+      ansible.builtin.setup:
+
+    - name: Verify operating system and release parameters
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution == 'Amazon'
+          - ansible_distribution_major_version == '2023'
+          - app_version | string == '8.0'
+          - nginx_worker_connections | int == 4096
+          - nginx_keepalive_timeout | int == 75
+
+  tasks:
+    - name: Execute controlled upgrade
+      block:
+        - name: Publish deployment started marker
+          ansible.builtin.set_stats:
+            data:
+              aws_upgrade_started: true
+              aws_upgrade_success: false
+              aws_upgrade_instance_id: "{{ instance_id }}"
+              aws_upgrade_previous_version: "{{ aws_backup_app_version }}"
+              aws_upgrade_target_version: "{{ app_version }}"
+              aws_upgrade_backup_directory: "{{ aws_backup_directory }}"
+            per_host: false
+            aggregate: false
+
+        - name: Execute Nginx upgrade using existing role
+          ansible.builtin.include_role:
+            name: nginx
+
+        - name: Verify exact deployed application version
+          ansible.builtin.uri:
+            url: http://127.0.0.1/
+            return_content: true
+            status_code: 200
+            use_proxy: false
+          register: upgrade_homepage
+
+        - name: Verify local health endpoint
+          ansible.builtin.uri:
+            url: http://127.0.0.1/health
+            return_content: true
+            status_code: 200
+            use_proxy: false
+          register: upgrade_health
+
+        - name: Verify release content
+          ansible.builtin.assert:
+            that:
+              - "('<p>Application Version: ' ~ app_version ~ '</p>') in upgrade_homepage.content"
+              - upgrade_health.content | trim == 'healthy'
+
+        - name: Calculate deployed file checksums
+          ansible.builtin.stat:
+            path: "{{ item }}"
+            checksum_algorithm: sha256
+          loop:
+            - /etc/nginx/nginx.conf
+            - /usr/share/nginx/html/index.html
+          register: upgrade_files
+
+        - name: Publish successful upgrade artifacts
+          ansible.builtin.set_stats:
+            data:
+              aws_upgrade_success: true
+              aws_upgrade_status: successful
+              aws_upgrade_rollback_required: false
+              aws_upgrade_http_status: "{{ upgrade_homepage.status }}"
+              aws_upgrade_health_status: "{{ upgrade_health.status }}"
+              aws_upgrade_nginx_config_checksum: "{{ upgrade_files.results[0].stat.checksum }}"
+              aws_upgrade_app_checksum: "{{ upgrade_files.results[1].stat.checksum }}"
+            per_host: false
+            aggregate: false
+
+      rescue:
+        - name: Publish failed upgrade artifacts
+          ansible.builtin.set_stats:
+            data:
+              aws_upgrade_success: false
+              aws_upgrade_status: failed
+              aws_upgrade_rollback_required: true
+              aws_upgrade_failed_task: "{{ ansible_failed_task.name | default('unknown') }}"
+            per_host: false
+            aggregate: false
+
+        - name: Preserve failed job status
+          ansible.builtin.fail:
+            msg: Upgrade failed after deployment started. Inspect target and execute verified rollback if needed.
