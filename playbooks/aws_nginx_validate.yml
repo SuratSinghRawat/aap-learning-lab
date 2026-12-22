@@ -1,124 +1,304 @@
+
 ---
-- name: Authorize independent post-upgrade validation
-  hosts: all
-  gather_facts: false
-  any_errors_fatal: true
-  tasks:
-    - name: Validate release contract
-      ansible.builtin.assert:
-        that:
-          - ansible_play_hosts_all | length == 1
-          - inventory_hostname == 'AAP-Lab-EC2-01'
-          - aws_predeploy_success | default(false) | bool
-          - aws_predeploy_identity_verified | default(false) | bool
-          - aws_predeploy_rollback_ready | default(false) | bool
-          - aws_upgrade_success | default(false) | bool
-          - aws_upgrade_status == 'successful'
-          - not (aws_upgrade_rollback_required | bool)
-          - aws_upgrade_instance_id == expected_instance_id
-          - aws_predeploy_instance_id == expected_instance_id
-          - aws_upgrade_target_version | string == app_version | string
-          - aws_upgrade_previous_version | string == aws_predeploy_previous_version | string
-          - aws_upgrade_target_version | string == aws_predeploy_target_version | string
-          - aws_upgrade_backup_directory == aws_predeploy_backup_directory
-          - aws_upgrade_backup_directory is match('^/var/backups/aap/nginx/[0-9.]+_[0-9]{8}T[0-9]{6}Z$')
-          - aws_upgrade_nginx_config_checksum is match('^[a-f0-9]{64}$')
-          - aws_upgrade_app_checksum is match('^[a-f0-9]{64}$')
-          - aws_backup_nginx_config_checksum is match('^[a-f0-9]{64}$')
-          - aws_backup_app_checksum is match('^[a-f0-9]{64}$')
-          - app_name is defined
-          - app_environment is defined
-          - nginx_worker_connections | int > 0
-          - nginx_keepalive_timeout | int > 0
-
-- ansible.builtin.import_playbook: aws_nginx_validate.yml
-  vars:
-    validation_suppress_generic_stats: true
-    validation_contract:
-      deployment_success: "{{ aws_upgrade_success }}"
-      identity_verified: "{{ aws_predeploy_identity_verified }}"
-      workflow_deployment: true
-      instance_id: "{{ aws_upgrade_instance_id }}"
-      hostname: "{{ aws_predeploy_hostname }}"
-      app_version: "{{ aws_upgrade_target_version }}"
-      app_name: "{{ app_name }}"
-      app_environment: "{{ app_environment }}"
-      worker_connections: "{{ nginx_worker_connections }}"
-      keepalive_timeout: "{{ nginx_keepalive_timeout }}"
-      http_status: "{{ aws_upgrade_http_status }}"
-      health_endpoint_status: "{{ aws_upgrade_health_status }}"
-
-- name: Verify release and rollback file integrity
+- name: Independent Nginx post-deployment validation
   hosts: all
   gather_facts: false
   become: true
   any_errors_fatal: true
+
+  vars:
+    validation_contract:
+      app_environment: "{{ aws_nginx_app_environment | default(none) }}"
+      app_name: "{{ aws_nginx_app_name | default(none) }}"
+      app_version: "{{ aws_nginx_app_version | default(none) }}"
+      deployment_success: "{{ aws_nginx_deployment_success | default(none) }}"
+      health_endpoint_status: "{{ aws_nginx_health_endpoint_status | default(none) }}"
+      hostname: "{{ aws_nginx_hostname | default(none) }}"
+      http_status: "{{ aws_nginx_http_status | default(none) }}"
+      identity_verified: "{{ aws_nginx_identity_verified | default(none) }}"
+      instance_id: "{{ aws_nginx_instance_id | default(none) }}"
+      keepalive_timeout: "{{ aws_nginx_keepalive_timeout | default(none) }}"
+      worker_connections: "{{ aws_nginx_worker_connections | default(none) }}"
+      workflow_deployment: "{{ aws_nginx_workflow_deployment | default(none) }}"
+    validation_nginx_port: 80
+    validation_nginx_service: nginx
+
   tasks:
-    - name: Calculate SHA256 checksums independently
-      ansible.builtin.stat:
-        path: "{{ item.path }}"
-        checksum_algorithm: sha256
-        follow: false
-      loop:
-        - {path: /etc/nginx/nginx.conf, expected: "{{ aws_upgrade_nginx_config_checksum }}"}
-        - {path: /usr/share/nginx/html/index.html, expected: "{{ aws_upgrade_app_checksum }}"}
-        - {path: "{{ aws_upgrade_backup_directory }}/nginx.conf", expected: "{{ aws_backup_nginx_config_checksum }}"}
-        - {path: "{{ aws_upgrade_backup_directory }}/index.html", expected: "{{ aws_backup_app_checksum }}"}
-      register: postupgrade_files
 
-    - name: Assert live and backup file integrity
+    # Stage 1: Validate upstream artifacts
+
+    - name: Validate Nginx deployment artifacts
       ansible.builtin.assert:
         that:
-          - item.stat.exists
-          - item.stat.isreg | default(false)
-          - item.stat.checksum | default('') == item.item.expected
-        fail_msg: "Integrity verification failed: {{ item.item.path }}"
-      loop: "{{ postupgrade_files.results }}"
-      loop_control:
-        label: "{{ item.item.path }}"
+          - validation_contract.deployment_success | default(false) | bool
+          - validation_contract.identity_verified | default(false) | bool
+          - validation_contract.workflow_deployment | default(false) | bool
+          - validation_contract.instance_id is defined
+          - validation_contract.app_version is defined
+          - validation_contract.hostname is defined
+          - validation_contract.http_status | default(0) | int == 200
+          - validation_contract.health_endpoint_status | default(0) | int == 200
+        fail_msg: "Upstream Nginx deployment artifacts are invalid."
+        success_msg: "Nginx deployment artifacts validated successfully."
 
-    - name: Read rollback metadata
-      ansible.builtin.slurp:
-        src: "{{ aws_upgrade_backup_directory }}/backup_metadata.json"
-      register: postupgrade_manifest_raw
+    # Stage 2: Validate target inventory
 
-    - name: Decode rollback metadata
-      ansible.builtin.set_fact:
-        postupgrade_manifest: "{{ postupgrade_manifest_raw.content | b64decode | from_json }}"
-
-    - name: Verify rollback metadata against trusted artifacts
+    - name: Validate target instance
       ansible.builtin.assert:
         that:
-          - postupgrade_manifest.backup_status == 'verified'
-          - postupgrade_manifest.instance_id == expected_instance_id
-          - postupgrade_manifest.app_version | string == aws_upgrade_previous_version | string
-          - postupgrade_manifest.backup_directory == aws_upgrade_backup_directory
-          - postupgrade_manifest.nginx_config.checksum == aws_backup_nginx_config_checksum
-          - postupgrade_manifest.application.checksum == aws_backup_app_checksum
-          - postupgrade_manifest.nginx_config.original_path == '/etc/nginx/nginx.conf'
-          - postupgrade_manifest.application.original_path == '/usr/share/nginx/html/index.html'
-          - postupgrade_manifest.nginx_config.backup_path == aws_upgrade_backup_directory ~ '/nginx.conf'
-          - postupgrade_manifest.application.backup_path == aws_upgrade_backup_directory ~ '/index.html'
+          - ansible_play_hosts_all | length == 1
+          - expected_instance_id is defined
+          - instance_id is defined
+          - instance_id == expected_instance_id
+          - instance_id == validation_contract.instance_id
+          - inventory_hostname == 'AAP-Lab-EC2-01'
+          - inventory_hostname == validation_contract.hostname
+        fail_msg: "Post-deployment validation target mismatch."
 
-    - name: Publish release acceptance artifacts
+    - name: Verify SSH connectivity
+      ansible.builtin.wait_for_connection:
+        timeout: 120
+        sleep: 5
+
+    # Stage 3: Independently verify EC2 identity
+
+    - name: Generate IMDSv2 token
+      ansible.builtin.uri:
+        url: http://169.254.169.254/latest/api/token
+        method: PUT
+        headers:
+          X-aws-ec2-metadata-token-ttl-seconds: "60"
+        return_content: true
+        status_code: 200
+        use_proxy: false
+      register: validation_imds_token
+      no_log: true
+
+    - name: Retrieve actual EC2 instance ID
+      ansible.builtin.uri:
+        url: http://169.254.169.254/latest/meta-data/instance-id
+        method: GET
+        headers:
+          X-aws-ec2-metadata-token: "{{ validation_imds_token.content }}"
+        return_content: true
+        status_code: 200
+        use_proxy: false
+      register: validation_actual_instance
+      no_log: true
+
+    - name: Verify actual EC2 instance identity
+      ansible.builtin.assert:
+        that:
+          - validation_actual_instance.content | trim == expected_instance_id
+          - validation_actual_instance.content | trim == validation_contract.instance_id
+        fail_msg: "Actual EC2 instance identity mismatch."
+
+    # Stage 4: Verify installed package
+
+    - name: Gather installed package information
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify Nginx package installation
+      ansible.builtin.assert:
+        that:
+          - "'nginx' in ansible_facts.packages"
+        fail_msg: "Nginx package is not installed."
+        success_msg: "Nginx package installation verified."
+
+    # Stage 5: Verify service status
+
+    - name: Gather service information
+      ansible.builtin.service_facts:
+
+    - name: Verify Nginx service is running and enabled
+      ansible.builtin.assert:
+        that:
+          - "'nginx.service' in ansible_facts.services"
+          - ansible_facts.services['nginx.service'].state == 'running'
+          - ansible_facts.services['nginx.service'].status == 'enabled'
+        fail_msg: "Nginx service is not running or enabled."
+        success_msg: "Nginx service is running and enabled."
+
+    # Stage 6: Verify configuration
+
+    - name: Validate Nginx configuration syntax
+      ansible.builtin.command:
+        cmd: /usr/sbin/nginx -t
+      register: validation_nginx_syntax
+      changed_when: false
+
+    - name: Retrieve complete Nginx configuration
+      ansible.builtin.command:
+        cmd: /usr/sbin/nginx -T
+      register: validation_nginx_config
+      changed_when: false
+
+    - name: Verify Nginx configuration parameters
+      ansible.builtin.assert:
+        that:
+          - >-
+            ('worker_connections ' ~
+            validation_contract.worker_connections ~ ';')
+            in validation_nginx_config.stdout
+          - >-
+            ('keepalive_timeout ' ~
+            validation_contract.keepalive_timeout ~ ';')
+            in validation_nginx_config.stdout
+        fail_msg: "Nginx configuration compliance failed."
+        success_msg: "Nginx configuration parameters verified."
+
+    # Stage 7: Verify application health
+
+    - name: Verify application homepage
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ validation_nginx_port }}/"
+        method: GET
+        status_code: 200
+        return_content: true
+        timeout: 10
+        use_proxy: false
+      register: validation_homepage
+      retries: 5
+      delay: 3
+      until: validation_homepage.status | default(0) | int == 200
+
+    - name: Verify application health endpoint
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ validation_nginx_port }}/health"
+        method: GET
+        status_code: 200
+        return_content: true
+        timeout: 10
+        use_proxy: false
+      register: validation_health
+      retries: 5
+      delay: 3
+      until:
+        - validation_health.status | default(0) | int == 200
+        - validation_health.content | default('') | trim == 'healthy'
+
+    # Stage 8: Verify application content
+
+    - name: Validate deployed application content
+      ansible.builtin.assert:
+        that:
+          - >-
+            ('Application Version: ' ~ validation_contract.app_version ~ '</p>')
+            in validation_homepage.content
+          - >-
+            ('Environment: ' ~ validation_contract.app_environment)
+            in validation_homepage.content
+          - >-
+            validation_contract.app_name in validation_homepage.content
+          - >-
+            ('Server: ' ~ validation_contract.hostname)
+            in validation_homepage.content
+          - "'Deployment Successful' in validation_homepage.content"
+        fail_msg: "Deployed application content verification failed."
+        success_msg: "Application content verified successfully."
+
+    - name: Identify AAP execution environment public IP
+      ansible.builtin.uri:
+        url: https://checkip.amazonaws.com/
+        method: GET
+        return_content: true
+        timeout: 15
+        use_proxy: false
+      delegate_to: localhost
+      become: false
+      register: aap_public_ip
+
+    - name: Display AAP public IP
+      ansible.builtin.debug:
+        msg: "AAP Public IP: {{ aap_public_ip.content | trim }}"
+
+    - name: Verify TCP connectivity from AAP to EC2
+      ansible.builtin.wait_for:
+        host: "{{ hostvars[inventory_hostname].ansible_host }}"
+        port: "{{ validation_nginx_port }}"
+        state: started
+        connect_timeout: 5
+        timeout: 15
+      delegate_to: localhost
+      become: false
+      register: validation_tcp_connectivity
+  
+    # Stage 9: Verify network accessibility from execution environment
+
+    # - name: Verify application from AAP execution environment
+    #   ansible.builtin.uri:
+    #     url: "http://{{ ansible_host }}:{{ validation_nginx_port }}/"
+    #     method: GET
+    #     status_code: 200
+    #     return_content: true
+    #     timeout: 10
+    #     use_proxy: false
+    #   delegate_to: localhost
+    #   become: false
+    #   register: validation_external_http
+    #   retries: 5
+    #   delay: 3
+    #   until:
+    #     - validation_external_http.status | default(0) | int == 200
+    #     - >-
+    #       ('Application Version: ' ~ validation_contract.app_version ~ '</p>')
+    #       in (validation_external_http.content | default(''))
+
+    - name: Verify application from AAP execution environment
+      ansible.builtin.uri:
+        url: "http://{{ hostvars[inventory_hostname].ansible_host }}:{{ validation_nginx_port }}/"
+        method: GET
+        status_code: 200
+        return_content: true
+        timeout: 10
+        use_proxy: false
+      delegate_to: localhost
+      become: false
+      register: validation_external_http
+      retries: 5
+      delay: 3
+      until:
+        - validation_external_http.status | default(0) | int == 200
+        - >-
+          ('Application Version: ' ~ validation_contract.app_version ~ '</p>')
+          in (validation_external_http.content | default(''))
+
+    # Stage 10: Publish validation results
+
+    - name: Display post-deployment validation summary
+      ansible.builtin.debug:
+        msg:
+          - "Post-deployment validation successful"
+          - "Instance: {{ validation_contract.instance_id }}"
+          - "Application: {{ validation_contract.app_name }}"
+          - "Version: {{ validation_contract.app_version }}"
+          - "Environment: {{ validation_contract.app_environment }}"
+          - "Nginx service: Running and enabled"
+          - "Configuration syntax: Valid"
+          - "Configuration compliance: Passed"
+          - "Homepage status: {{ validation_homepage.status }}"
+          - "Health endpoint: {{ validation_health.content | trim }}"
+          - "External HTTP status: {{ validation_external_http.status }}"
+
+    - name: Publish post-deployment validation artifacts
       ansible.builtin.set_stats:
-        per_host: false
-        aggregate: false
         data:
-          aws_postupgrade_success: true
-          aws_postupgrade_identity_verified: true
-          aws_postupgrade_service_verified: true
-          aws_postupgrade_config_valid: true
-          aws_postupgrade_config_compliant: true
-          aws_postupgrade_version_verified: true
-          aws_postupgrade_config_integrity_verified: true
-          aws_postupgrade_app_integrity_verified: true
-          aws_postupgrade_backup_integrity_verified: true
-          aws_postupgrade_instance_id: "{{ expected_instance_id }}"
-          aws_postupgrade_previous_version: "{{ aws_upgrade_previous_version }}"
-          aws_postupgrade_current_version: "{{ aws_upgrade_target_version }}"
-          aws_postupgrade_http_status: "{{ validation_homepage.status }}"
-          aws_postupgrade_health_status: "{{ validation_health.status }}"
-          aws_postupgrade_external_http_status: "{{ validation_external_http.status }}"
-          aws_postupgrade_rollback_required: false
-          aws_postupgrade_release_status: validated
+          aws_validation_success: true
+          aws_validation_identity_verified: true
+          aws_validation_instance_id: "{{ instance_id }}"
+          aws_validation_hostname: "{{ inventory_hostname }}"
+          aws_validation_app_version: "{{ validation_contract.app_version }}"
+          aws_validation_app_environment: "{{ validation_contract.app_environment }}"
+          aws_validation_package_verified: true
+          aws_validation_service_running: true
+          aws_validation_service_enabled: true
+          aws_validation_config_valid: true
+          aws_validation_config_compliant: true
+          aws_validation_http_status: "{{ validation_homepage.status }}"
+          aws_validation_health_status: "{{ validation_health.status }}"
+          aws_validation_health_content: "{{ validation_health.content | trim }}"
+          aws_validation_external_http_status: "{{ validation_external_http.status }}"
+          aws_validation_content_verified: true
+        per_host: false
+      when: not (validation_suppress_generic_stats | default(false) | bool)
