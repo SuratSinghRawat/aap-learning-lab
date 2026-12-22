@@ -1,0 +1,9 @@
+---
+- name: Execute rollback prechecks
+  ansible.builtin.import_tasks: prechecks.yml
+
+- name: Restore previous release
+  ansible.builtin.import_tasks: restore.yml
+
+- name: Validate restored release
+  ansible.builtin.import_tasks: validate.yml
