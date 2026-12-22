@@ -1,0 +1,38 @@
+---
+- name: Verify rollback authorization
+  ansible.builtin.assert:
+    that:
+      - rollback_authorized | bool
+    fail_msg: >-
+      Rollback is not authorized.
+      Set rollback_authorized=true to proceed.
+    success_msg: "Rollback authorization confirmed."
+
+- name: Check backup metadata exists
+  ansible.builtin.stat:
+    path: "{{ rollback_metadata_file }}"
+  register: rollback_metadata_stat
+
+- name: Verify backup metadata is available
+  ansible.builtin.assert:
+    that:
+      - rollback_metadata_stat.stat.exists
+      - rollback_metadata_stat.stat.isreg
+    fail_msg: "Backup metadata is missing."
+
+- name: Read backup metadata
+  ansible.builtin.slurp:
+    src: "{{ rollback_metadata_file }}"
+  register: rollback_metadata_raw
+
+- name: Parse backup metadata
+  ansible.builtin.set_fact:
+    rollback_metadata: >-
+      {{ rollback_metadata_raw.content | b64decode | from_json }}
+
+- name: Verify backup version and status
+  ansible.builtin.assert:
+    that:
+      - rollback_metadata.app_version == rollback_target_version
+      - rollback_metadata.backup_status == "verified"
+    fail_msg: "Backup metadata validation failed."
