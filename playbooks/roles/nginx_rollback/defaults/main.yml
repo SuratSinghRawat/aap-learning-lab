@@ -16,3 +16,6 @@ rollback_metadata_file: >-
 
 rollback_local_url: http://127.0.0.1/
 rollback_health_url: http://127.0.0.1/health
+
+# Independently configured identity of the lab EC2 target.
+rollback_expected_instance_id: "i-031536ebf089deff6"
