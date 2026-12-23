@@ -1,24 +1,89 @@
 ---
-- name: Verify rollback authorization
+# Planned, healthy-release rollback drill. No application files are changed.
+- name: Verify rollback authorization and lab inputs
   ansible.builtin.assert:
     that:
       - rollback_authorized | bool
-    fail_msg: >-
-      Rollback is not authorized.
-      Set rollback_authorized=true to proceed.
-    success_msg: "Rollback authorization confirmed."
+      - ansible_play_hosts_all | length == 1
+      - rollback_expected_instance_id is match('^i-[0-9a-f]+$')
+      - (rollback_expected_version | string) != (rollback_target_version | string)
+      - rollback_backup_directory is match('^/var/backups/aap/nginx/[0-9]+([.][0-9]+)*_[0-9]{8}T[0-9]{6}Z$')
+      - rollback_nginx_config == '/etc/nginx/nginx.conf'
+      - rollback_application_file == '/usr/share/nginx/html/index.html'
+      - rollback_metadata_file == rollback_backup_directory ~ '/backup_metadata.json'
+    fail_msg: "Rollback authorization or lab input validation failed."
 
-- name: Check backup metadata exists
-  ansible.builtin.stat:
-    path: "{{ rollback_metadata_file }}"
-  register: rollback_metadata_stat
+- name: Generate an IMDSv2 token
+  ansible.builtin.uri:
+    url: http://169.254.169.254/latest/api/token
+    method: PUT
+    headers:
+      X-aws-ec2-metadata-token-ttl-seconds: "60"
+    return_content: true
+    use_proxy: false
+    follow_redirects: none
+    status_code: 200
+  register: rollback_imds_token
+  no_log: true
 
-- name: Verify backup metadata is available
+- name: Retrieve actual EC2 instance ID
+  ansible.builtin.uri:
+    url: http://169.254.169.254/latest/meta-data/instance-id
+    method: GET
+    headers:
+      X-aws-ec2-metadata-token: "{{ rollback_imds_token.content }}"
+    return_content: true
+    use_proxy: false
+    follow_redirects: none
+    status_code: 200
+  register: rollback_instance_identity
+  no_log: true
+
+- name: Verify target instance before continuing
   ansible.builtin.assert:
     that:
-      - rollback_metadata_stat.stat.exists
-      - rollback_metadata_stat.stat.isreg
-    fail_msg: "Backup metadata is missing."
+      - rollback_instance_identity.content | trim == rollback_expected_instance_id
+    fail_msg: "Target EC2 instance identity mismatch."
+
+- name: Inspect protected backup directories
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+  loop:
+    - /var/backups/aap/nginx
+    - "{{ rollback_backup_directory }}"
+  register: rollback_backup_dirs
+
+- name: Verify backup directory protection
+  ansible.builtin.assert:
+    that:
+      - item.stat.isdir | default(false)
+      - not (item.stat.islnk | default(false))
+      - item.stat.uid == 0
+      - item.stat.gid == 0
+      - item.stat.mode == '0700'
+    fail_msg: "Backup directory is missing or has unexpected protection."
+  loop: "{{ rollback_backup_dirs.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Inspect backup metadata
+  ansible.builtin.stat:
+    path: "{{ rollback_metadata_file }}"
+    follow: false
+    get_checksum: false
+  register: rollback_metadata_stat
+
+- name: Verify metadata file protection
+  ansible.builtin.assert:
+    that:
+      - rollback_metadata_stat.stat.isreg | default(false)
+      - not (rollback_metadata_stat.stat.islnk | default(false))
+      - rollback_metadata_stat.stat.uid == 0
+      - rollback_metadata_stat.stat.gid == 0
+      - rollback_metadata_stat.stat.mode == '0600'
+    fail_msg: "Backup manifest is missing or has unexpected protection."
 
 - name: Read backup metadata
   ansible.builtin.slurp:
@@ -27,12 +92,128 @@
 
 - name: Parse backup metadata
   ansible.builtin.set_fact:
-    rollback_metadata: >-
-      {{ rollback_metadata_raw.content | b64decode | from_json }}
+    rollback_metadata: "{{ rollback_metadata_raw.content | b64decode | from_json }}"
 
-- name: Verify backup version and status
+- name: Verify manifest identity, version, status and paths
   ansible.builtin.assert:
     that:
-      - rollback_metadata.app_version == rollback_target_version
-      - rollback_metadata.backup_status == "verified"
-    fail_msg: "Backup metadata validation failed."
+      - rollback_metadata.app_version | string == rollback_target_version | string
+      - rollback_metadata.backup_status == 'verified'
+      - rollback_metadata.instance_id == rollback_expected_instance_id
+      - rollback_metadata.instance_id == (rollback_instance_identity.content | trim)
+      - rollback_metadata.backup_directory == rollback_backup_directory
+      - rollback_metadata.nginx_config.original_path == rollback_nginx_config
+      - rollback_metadata.application.original_path == rollback_application_file
+      - rollback_metadata.nginx_config.backup_path == rollback_backup_directory ~ '/nginx.conf'
+      - rollback_metadata.application.backup_path == rollback_backup_directory ~ '/index.html'
+    fail_msg: "Backup metadata identity, version, status or paths do not match."
+
+- name: Define verified recovery file manifest
+  ansible.builtin.set_fact:
+    rollback_manifest_files:
+      - "{{ rollback_metadata.nginx_config }}"
+      - "{{ rollback_metadata.application }}"
+
+- name: Inspect both recovery files and calculate SHA-256
+  ansible.builtin.stat:
+    path: "{{ item.backup_path }}"
+    checksum_algorithm: sha256
+    follow: false
+  loop: "{{ rollback_manifest_files }}"
+  loop_control:
+    label: "{{ item.backup_path }}"
+  register: rollback_backup_files
+
+- name: Verify recovery files against manifest
+  ansible.builtin.assert:
+    that:
+      - item.stat.isreg | default(false)
+      - not (item.stat.islnk | default(false))
+      - item.item.checksum is match('^[0-9a-f]{64}$')
+      - item.stat.checksum == item.item.checksum
+      - (item.stat.uid | string) == (item.item.owner | string)
+      - (item.stat.gid | string) == (item.item.group | string)
+      - (item.stat.mode | string) == (item.item.mode | string)
+    fail_msg: "Recovery file failed checksum, ownership or mode verification."
+  loop: "{{ rollback_backup_files.results }}"
+  loop_control:
+    label: "{{ item.item.backup_path }}"
+
+- name: Inspect current deployment files
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    checksum_algorithm: sha256
+    follow: false
+  loop:
+    - "{{ rollback_nginx_config }}"
+    - "{{ rollback_application_file }}"
+  register: rollback_current_files
+
+- name: Verify current deployment files are regular files
+  ansible.builtin.assert:
+    that:
+      - item.stat.isreg | default(false)
+      - not (item.stat.islnk | default(false))
+      - item.stat.checksum is defined
+    fail_msg: "Current deployment file missing or not a regular file."
+  loop: "{{ rollback_current_files.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Verify NGINX service is active for planned drill
+  ansible.builtin.command:
+    argv: [systemctl, is-active, nginx]
+  register: rollback_service_status
+  changed_when: false
+
+- name: Verify current NGINX configuration syntax
+  ansible.builtin.command:
+    argv: [nginx, -t]
+  changed_when: false
+
+- name: Read current application homepage
+  ansible.builtin.uri:
+    url: "{{ rollback_local_url }}"
+    return_content: true
+    use_proxy: false
+    follow_redirects: none
+    status_code: 200
+  register: rollback_live_page
+
+- name: Verify the expected current version
+  ansible.builtin.assert:
+    that:
+      - >-
+        ("<p>Application Version: " ~ (rollback_expected_version | string) ~ "</p>") in rollback_live_page.content
+    fail_msg: "Live application does not report the expected current version."
+
+- name: Read current health endpoint
+  ansible.builtin.uri:
+    url: "{{ rollback_health_url }}"
+    return_content: true
+    use_proxy: false
+    follow_redirects: none
+    status_code: 200
+  register: rollback_live_health
+
+- name: Verify health response for planned drill
+  ansible.builtin.assert:
+    that:
+      - rollback_service_status.stdout | trim == 'active'
+      - rollback_live_health.content | trim == 'healthy'
+    fail_msg: "The planned drill requires a healthy baseline."
+
+- name: Publish passed precheck evidence
+  ansible.builtin.set_stats:
+    data:
+      rollback_prechecks_passed: true
+      rollback_identity_verified: true
+      rollback_backup_integrity_verified: true
+      rollback_verified_instance_id: "{{ rollback_instance_identity.content | trim }}"
+      rollback_verified_backup_directory: "{{ rollback_backup_directory }}"
+      rollback_verified_current_version: "{{ rollback_expected_version | string }}"
+      rollback_verified_target_version: "{{ rollback_target_version | string }}"
+      rollback_current_config_checksum: "{{ rollback_current_files.results[0].stat.checksum }}"
+      rollback_current_application_checksum: "{{ rollback_current_files.results[1].stat.checksum }}"
+    per_host: false
+    aggregate: false
