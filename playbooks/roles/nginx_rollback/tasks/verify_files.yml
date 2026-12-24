@@ -1,0 +1,25 @@
+---
+- name: Inspect selected files and calculate SHA-256
+  ansible.builtin.stat:
+    path: "{{ item[rollback_verify_path_key] }}"
+    checksum_algorithm: sha256
+    follow: false
+  loop: "{{ rollback_verify_files }}"
+  loop_control:
+    label: "{{ item[rollback_verify_path_key] }}"
+  register: rollback_file_verification
+
+- name: Assert selected file content and metadata match the manifest
+  ansible.builtin.assert:
+    that:
+      - item.stat.isreg | default(false)
+      - not (item.stat.islnk | default(false))
+      - item.item.checksum is match('^[0-9a-f]{64}$')
+      - item.stat.checksum == item.item.checksum
+      - (item.stat.uid | string) == (item.item.owner | string)
+      - (item.stat.gid | string) == (item.item.group | string)
+      - (item.stat.mode | string) == (item.item.mode | string)
+    fail_msg: "File integrity or metadata verification failed."
+  loop: "{{ rollback_file_verification.results }}"
+  loop_control:
+    label: "{{ item.item[rollback_verify_path_key] }}"
