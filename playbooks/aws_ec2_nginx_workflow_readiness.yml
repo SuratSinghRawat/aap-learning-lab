@@ -37,3 +37,68 @@
           - aws_backup_identity_verified | default(false) | bool
           - aws_backup_integrity_verified | default(false) | bool
           - aws_discovery_instance_id is defined
+          - aws_existing_app_version is defined
+          - aws_existing_nginx_config_checksum is defined
+          - aws_existing_app_checksum is defined
+          - aws_backup_instance_id is defined
+          - aws_backup_app_version is defined
+          - aws_backup_timestamp is defined
+          - aws_backup_directory is defined
+          - aws_backup_metadata_path is defined
+          - aws_backup_nginx_config_path is defined
+          - aws_backup_app_path is defined
+          - aws_backup_nginx_config_checksum is defined
+          - aws_backup_app_checksum is defined
+        fail_msg: "Required workflow discovery or backup artifacts are missing. Do not supply stale values manually."
+
+    - name: Cross-check workflow identity, version, paths and checksums
+      ansible.builtin.assert:
+        that:
+          - aws_discovery_instance_id == workflow_expected_instance_id
+          - aws_backup_instance_id == workflow_expected_instance_id
+          - aws_existing_app_version | string == rollback_expected_version
+          - aws_backup_app_version | string == rollback_expected_version
+          - aws_backup_timestamp is match('^[0-9]{8}T[0-9]{6}Z$')
+          - aws_backup_directory == '/var/backups/aap/nginx/' ~ rollback_expected_version ~ '_' ~ aws_backup_timestamp
+          - aws_backup_directory == rollback_recovery_directory
+          - aws_backup_metadata_path == aws_backup_directory ~ '/backup_metadata.json'
+          - aws_backup_nginx_config_path == aws_backup_directory ~ '/nginx.conf'
+          - aws_backup_app_path == aws_backup_directory ~ '/index.html'
+          - aws_backup_nginx_config_checksum == aws_existing_nginx_config_checksum
+          - aws_backup_app_checksum == aws_existing_app_checksum
+          - aws_backup_nginx_config_checksum is match('^[0-9a-f]{64}$')
+          - aws_backup_app_checksum is match('^[0-9a-f]{64}$')
+        fail_msg: "Discovery and backup artifacts do not agree."
+
+    - name: Verify rollback target using the established prechecks only
+      ansible.builtin.include_role:
+        name: nginx_rollback
+        tasks_from: prechecks.yml
+
+    - name: Verify fresh recovery backup and live deployment using recovery prechecks only
+      ansible.builtin.include_role:
+        name: nginx_rollback
+        tasks_from: recovery_prechecks.yml
+
+    - name: Confirm actual recovery manifest matches upstream evidence
+      ansible.builtin.assert:
+        that:
+          - rollback_recovery_metadata.backup_directory == aws_backup_directory
+          - rollback_recovery_metadata.backup_timestamp == aws_backup_timestamp
+          - rollback_recovery_metadata.nginx_config.checksum == aws_backup_nginx_config_checksum
+          - rollback_recovery_metadata.application.checksum == aws_backup_app_checksum
+        fail_msg: "The on-host recovery manifest differs from workflow artifacts."
+
+    - name: Publish workflow readiness evidence
+      ansible.builtin.set_stats:
+        data:
+          workflow_readiness_passed: true
+          workflow_backup_integrity_verified: true
+          workflow_verified_instance_id: "{{ workflow_expected_instance_id }}"
+          workflow_current_version: "{{ rollback_expected_version }}"
+          workflow_target_version: "{{ rollback_target_version }}"
+          workflow_recovery_directory: "{{ aws_backup_directory }}"
+          workflow_recovery_timestamp: "{{ aws_backup_timestamp }}"
+          workflow_release_execution_requested: false
+        per_host: false
+        aggregate: false
