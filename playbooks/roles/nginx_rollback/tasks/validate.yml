@@ -1,0 +1,47 @@
+---
+- name: Verify active NGINX service
+  ansible.builtin.command:
+    argv: [systemctl, is-active, nginx]
+  register: rollback_validation_service
+  changed_when: false
+  failed_when: rollback_validation_service.rc != 0 or rollback_validation_service.stdout | trim != 'active'
+
+- name: Verify final NGINX configuration syntax
+  ansible.builtin.command:
+    argv: [nginx, -t]
+  changed_when: false
+
+- name: Verify final file content and metadata
+  ansible.builtin.include_tasks: verify_files.yml
+  vars:
+    rollback_verify_files: "{{ rollback_apply_files }}"
+    rollback_verify_path_key: original_path
+
+- name: Verify HTTP homepage and exact application release marker
+  ansible.builtin.uri:
+    url: "{{ rollback_local_url }}"
+    status_code: 200
+    return_content: true
+    use_proxy: false
+    follow_redirects: none
+  register: rollback_validation_page
+  until:
+    - rollback_validation_page.status | default(0) == 200
+    - >-
+      ("<p>Application Version: " ~ (rollback_apply_version | string) ~ "</p>") in (rollback_validation_page.content | default(''))
+  retries: 5
+  delay: 2
+
+- name: Verify health endpoint returns HTTP 200 and healthy
+  ansible.builtin.uri:
+    url: "{{ rollback_health_url }}"
+    status_code: 200
+    return_content: true
+    use_proxy: false
+    follow_redirects: none
+  register: rollback_validation_health
+  until:
+    - rollback_validation_health.status | default(0) == 200
+    - rollback_validation_health.content | default('') | trim == 'healthy'
+  retries: 5
+  delay: 2
