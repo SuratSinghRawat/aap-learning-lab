@@ -1,0 +1,19 @@
+---
+- name: Controlled NGINX roll-forward and baseline recovery drill
+  hosts: all
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+  - name: Restore verified 8.0 release using the shared role
+    ansible.builtin.include_role:
+      name: nginx_rollback
+    vars:
+      rollback_expected_version: '7.1'
+      rollback_target_version: '8.0'
+      rollback_backup_directory: /var/backups/aap/nginx/8.0_20261224T005309Z
+      rollback_recovery_directory: /var/backups/aap/nginx/7.1_20261221T073900Z
+      rollback_target_config_sha256: 00399fa9a014d383dd2e10645fdb8ecea1ac4c352e11cde0a0808eeec0d9a6de
+      rollback_target_app_sha256: 61c57bd786ff99186299951c2d6f9c7e953f46acf10721d6d8cdf86322f266e1
+      rollback_recovery_config_sha256: 24d5d03dc4a2c1656a56fc14e30697069d830d605fc27c670c5a06d313149f46
+      rollback_recovery_app_sha256: 3aaefca70fb4591bd5ad0dd47c63e1dbb05023610e7a3d71bcdae6a9ef2dcaf3
