@@ -19,3 +19,13 @@ rollback_health_url: http://127.0.0.1/health
 
 # Independently configured identity of the lab EC2 target.
 rollback_expected_instance_id: "i-031536ebf089deff6"
+
+# Separate opt-in for changing live files. The first run is read-only.
+rollback_execute: false
+rollback_recovery_directory: /var/backups/aap/nginx/8.0_20261224T005309Z
+
+# Independently recorded SHA-256 values from jobs 451, 466 and 469 / original backup.
+rollback_target_config_sha256: "24d5d03dc4a2c1656a56fc14e30697069d830d605fc27c670c5a06d313149f46"
+rollback_target_app_sha256: "3aaefca70fb4591bd5ad0dd47c63e1dbb05023610e7a3d71bcdae6a9ef2dcaf3"
+rollback_recovery_config_sha256: "00399fa9a014d383dd2e10645fdb8ecea1ac4c352e11cde0a0808eeec0d9a6de"
+rollback_recovery_app_sha256: "61c57bd786ff99186299951c2d6f9c7e953f46acf10721d6d8cdf86322f266e1"
