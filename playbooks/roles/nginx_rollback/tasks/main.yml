@@ -1,9 +1,34 @@
 ---
-- name: Execute rollback prechecks
+- name: Require normal execution mode for this lab
+  ansible.builtin.assert:
+    that:
+      - not ansible_check_mode
+      - ansible_play_hosts_all | length == 1
+      - rollback_authorized | bool
+      - rollback_local_url == 'http://127.0.0.1/'
+      - rollback_health_url == 'http://127.0.0.1/health'
+    fail_msg: "Run only against the authorized single lab host using normal job mode."
+
+- name: Run established rollback prechecks
   ansible.builtin.import_tasks: prechecks.yml
 
-- name: Restore previous release
-  ansible.builtin.import_tasks: restore.yml
+- name: Verify the 8.0 recovery copy and absence of live drift
+  ansible.builtin.import_tasks: recovery_prechecks.yml
 
-- name: Validate restored release
-  ansible.builtin.import_tasks: validate.yml
+- name: Publish complete recovery readiness
+  ansible.builtin.set_stats:
+    data:
+      rollback_recovery_ready: true
+      rollback_verified_recovery_directory: "{{ rollback_recovery_directory }}"
+      rollback_execution_requested: "{{ rollback_execute | bool }}"
+    per_host: false
+    aggregate: false
+
+- name: Stop before changing files when execution is not requested
+  ansible.builtin.debug:
+    msg: "Preflight passed. No live deployment files were changed."
+  when: not (rollback_execute | bool)
+
+- name: Execute controlled rollback and recovery transaction
+  ansible.builtin.include_tasks: transaction.yml
+  when: rollback_execute | bool
