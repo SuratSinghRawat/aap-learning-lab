@@ -1,0 +1,104 @@
+---
+- name: Confirm drill versions, distinct recovery path and independently recorded target hashes
+  ansible.builtin.assert:
+    that:
+      - rollback_expected_version | string == '8.0'
+      - rollback_target_version | string == '7.1'
+      - rollback_recovery_directory is match('^/var/backups/aap/nginx/8[.]0_[0-9]{8}T[0-9]{6}Z$')
+      - rollback_recovery_directory != rollback_backup_directory
+      - rollback_metadata.nginx_config.checksum == rollback_target_config_sha256
+      - rollback_metadata.application.checksum == rollback_target_app_sha256
+    fail_msg: "Unexpected rollback source or recovery inputs."
+
+- name: Inspect recovery directory
+  ansible.builtin.stat:
+    path: "{{ rollback_recovery_directory }}"
+    follow: false
+    get_checksum: false
+  register: rollback_recovery_dir_stat
+
+- name: Verify recovery directory protection
+  ansible.builtin.assert:
+    that:
+      - rollback_recovery_dir_stat.stat.isdir | default(false)
+      - not (rollback_recovery_dir_stat.stat.islnk | default(false))
+      - rollback_recovery_dir_stat.stat.uid == 0
+      - rollback_recovery_dir_stat.stat.gid == 0
+      - rollback_recovery_dir_stat.stat.mode == '0700'
+
+- name: Inspect recovery manifest
+  ansible.builtin.stat:
+    path: "{{ rollback_recovery_directory }}/backup_metadata.json"
+    follow: false
+    get_checksum: false
+  register: rollback_recovery_manifest_stat
+
+- name: Verify recovery manifest protection
+  ansible.builtin.assert:
+    that:
+      - rollback_recovery_manifest_stat.stat.isreg | default(false)
+      - not (rollback_recovery_manifest_stat.stat.islnk | default(false))
+      - rollback_recovery_manifest_stat.stat.uid == 0
+      - rollback_recovery_manifest_stat.stat.gid == 0
+      - rollback_recovery_manifest_stat.stat.mode == '0600'
+
+- name: Read recovery manifest
+  ansible.builtin.slurp:
+    src: "{{ rollback_recovery_directory }}/backup_metadata.json"
+  register: rollback_recovery_raw
+
+- name: Parse recovery manifest
+  ansible.builtin.set_fact:
+    rollback_recovery_metadata: "{{ rollback_recovery_raw.content | b64decode | from_json }}"
+
+- name: Validate recovery manifest identity, version, hashes and paths
+  ansible.builtin.assert:
+    that:
+      - rollback_recovery_metadata.app_version | string == rollback_expected_version | string
+      - rollback_recovery_metadata.backup_status == 'verified'
+      - rollback_recovery_metadata.instance_id == rollback_expected_instance_id
+      - rollback_recovery_metadata.instance_id == (rollback_instance_identity.content | trim)
+      - rollback_recovery_metadata.backup_directory == rollback_recovery_directory
+      - rollback_recovery_metadata.nginx_config.original_path == rollback_nginx_config
+      - rollback_recovery_metadata.application.original_path == rollback_application_file
+      - rollback_recovery_metadata.nginx_config.backup_path == rollback_recovery_directory ~ '/nginx.conf'
+      - rollback_recovery_metadata.application.backup_path == rollback_recovery_directory ~ '/index.html'
+      - rollback_recovery_metadata.nginx_config.checksum == rollback_recovery_config_sha256
+      - rollback_recovery_metadata.application.checksum == rollback_recovery_app_sha256
+    fail_msg: "The 8.0 recovery manifest does not match the verified backup."
+
+- name: Build recovery file manifest
+  ansible.builtin.set_fact:
+    rollback_recovery_files:
+      - "{{ rollback_recovery_metadata.nginx_config }}"
+      - "{{ rollback_recovery_metadata.application }}"
+
+- name: Reverify target source files
+  ansible.builtin.include_tasks: verify_files.yml
+  vars:
+    rollback_verify_files: "{{ rollback_manifest_files }}"
+    rollback_verify_path_key: backup_path
+
+- name: Verify recovery source files
+  ansible.builtin.include_tasks: verify_files.yml
+  vars:
+    rollback_verify_files: "{{ rollback_recovery_files }}"
+    rollback_verify_path_key: backup_path
+
+- name: Verify live files still match the 8.0 recovery point
+  ansible.builtin.include_tasks: verify_files.yml
+  vars:
+    rollback_verify_files: "{{ rollback_recovery_files }}"
+    rollback_verify_path_key: original_path
+
+- name: Test candidate NGINX configurations before changing the live files
+  ansible.builtin.command:
+    argv:
+      - nginx
+      - -t
+      - -c
+      - "{{ item }}"
+  loop:
+    - "{{ rollback_metadata.nginx_config.backup_path }}"
+    - "{{ rollback_recovery_metadata.nginx_config.backup_path }}"
+  changed_when: false
