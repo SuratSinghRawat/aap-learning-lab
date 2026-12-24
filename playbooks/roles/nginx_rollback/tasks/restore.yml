@@ -1,0 +1,43 @@
+---
+- name: Recheck authorized normal execution before copying
+  ansible.builtin.assert:
+    that:
+      - rollback_authorized | bool
+      - rollback_execute | bool
+      - not ansible_check_mode
+      - ansible_play_hosts_all | length == 1
+
+- name: Verify source files immediately before restoration
+  ansible.builtin.include_tasks: verify_files.yml
+  vars:
+    rollback_verify_files: "{{ rollback_apply_files }}"
+    rollback_verify_path_key: backup_path
+
+- name: Restore selected NGINX configuration and application
+  ansible.builtin.copy:
+    src: "{{ item.backup_path }}"
+    dest: "{{ item.original_path }}"
+    remote_src: true
+    owner: "{{ item.owner | string }}"
+    group: "{{ item.group | string }}"
+    mode: preserve
+    unsafe_writes: false
+  loop: "{{ rollback_apply_files }}"
+  loop_control:
+    label: "{{ item.original_path }}"
+
+- name: Verify restored bytes and file metadata before reload
+  ansible.builtin.include_tasks: verify_files.yml
+  vars:
+    rollback_verify_files: "{{ rollback_apply_files }}"
+    rollback_verify_path_key: original_path
+
+- name: Verify restored NGINX configuration syntax
+  ansible.builtin.command:
+    argv: [nginx, -t]
+  changed_when: false
+
+- name: Reload NGINX only after successful configuration test
+  ansible.builtin.service:
+    name: nginx
+    state: reloaded
