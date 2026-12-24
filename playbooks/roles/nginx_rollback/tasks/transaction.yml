@@ -1,0 +1,93 @@
+---
+# A final drift check outside the rescue block avoids restoring over an
+# unexpected live deployment if the baseline has changed since preflight.
+- name: Recheck live 8.0 deployment before transaction
+  ansible.builtin.include_tasks: verify_files.yml
+  vars:
+    rollback_verify_files: "{{ rollback_recovery_files }}"
+    rollback_verify_path_key: original_path
+
+- name: Restore and validate the previous release
+  block:
+    - name: Restore version 7.1
+      ansible.builtin.include_tasks: restore.yml
+      vars:
+        rollback_apply_files: "{{ rollback_manifest_files }}"
+
+    - name: Validate version 7.1
+      ansible.builtin.include_tasks: validate.yml
+      vars:
+        rollback_apply_files: "{{ rollback_manifest_files }}"
+        rollback_apply_version: "{{ rollback_target_version }}"
+
+  rescue:
+    - name: Record rollback failure
+      ansible.builtin.set_fact:
+        rollback_failed_task_name: "{{ ansible_failed_task.name | default('unknown') }}"
+
+    - name: Attempt recovery to the verified version 8.0
+      block:
+        - name: Restore version 8.0 from recovery backup
+          ansible.builtin.include_tasks: restore.yml
+          vars:
+            rollback_apply_files: "{{ rollback_recovery_files }}"
+
+        - name: Validate recovered version 8.0
+          ansible.builtin.include_tasks: validate.yml
+          vars:
+            rollback_apply_files: "{{ rollback_recovery_files }}"
+            rollback_apply_version: "{{ rollback_expected_version }}"
+
+      rescue:
+        - name: Publish failed recovery evidence
+          ansible.builtin.set_stats:
+            data:
+              rollback_success: false
+              rollback_recovery_attempted: true
+              rollback_recovery_success: false
+              rollback_release_status: "manual_intervention_required"
+              rollback_failed_task: "{{ rollback_failed_task_name }}"
+            aggregate: false
+            per_host: false
+
+        - name: Stop and request manual recovery
+          ansible.builtin.fail:
+            msg: "Rollback and automatic recovery failed. Preserve both backups and inspect the EC2 host; do not retry blindly."
+
+    - name: Publish successful recovery evidence
+      ansible.builtin.set_stats:
+        data:
+          rollback_success: false
+          rollback_recovery_attempted: true
+          rollback_recovery_success: true
+          rollback_final_version: "{{ rollback_expected_version | string }}"
+          rollback_release_status: "rollback_failed_recovered"
+          rollback_failed_task: "{{ rollback_failed_task_name }}"
+        aggregate: false
+        per_host: false
+
+    - name: Mark rollback failed even when recovery succeeded
+      ansible.builtin.fail:
+        msg: "Rollback failed, but version 8.0 recovery and validation succeeded. Inspect the original failed task."
+
+  always:
+    - name: Retain both backup directories
+      ansible.builtin.debug:
+        msg:
+          - "Rollback source: {{ rollback_backup_directory }}"
+          - "Recovery source: {{ rollback_recovery_directory }}"
+
+- name: Publish successful rollback evidence after validation
+  ansible.builtin.set_stats:
+    data:
+      rollback_success: true
+      rollback_recovery_attempted: false
+      rollback_release_status: "rollback_validated"
+      rollback_final_version: "{{ rollback_target_version | string }}"
+      rollback_restored_config_sha256: "{{ rollback_metadata.nginx_config.checksum }}"
+      rollback_restored_app_sha256: "{{ rollback_metadata.application.checksum }}"
+      rollback_http_status: "{{ rollback_validation_page.status }}"
+      rollback_health_status: "{{ rollback_validation_health.status }}"
+      rollback_health_content: "{{ rollback_validation_health.content | trim }}"
+    aggregate: false
+    per_host: false
