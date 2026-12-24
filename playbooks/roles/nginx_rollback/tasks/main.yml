@@ -5,6 +5,7 @@
       - not ansible_check_mode
       - ansible_play_hosts_all | length == 1
       - rollback_authorized | bool
+      - not (rollback_simulate_failure | bool) or (rollback_execute | bool)
       - rollback_local_url == 'http://127.0.0.1/'
       - rollback_health_url == 'http://127.0.0.1/health'
     fail_msg: "Run only against the authorized single lab host using normal job mode."
@@ -12,7 +13,7 @@
 - name: Run established rollback prechecks
   ansible.builtin.import_tasks: prechecks.yml
 
-- name: Verify the 8.0 recovery copy and absence of live drift
+- name: Verify the baseline recovery copy and absence of live drift
   ansible.builtin.import_tasks: recovery_prechecks.yml
 
 - name: Publish complete recovery readiness
@@ -21,6 +22,7 @@
       rollback_recovery_ready: true
       rollback_verified_recovery_directory: "{{ rollback_recovery_directory }}"
       rollback_execution_requested: "{{ rollback_execute | bool }}"
+      rollback_simulation_requested: "{{ rollback_simulate_failure | bool }}"
     per_host: false
     aggregate: false
 
