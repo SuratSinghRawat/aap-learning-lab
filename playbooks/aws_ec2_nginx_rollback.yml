@@ -1,0 +1,11 @@
+---
+- name: Controlled NGINX application rollback and recovery
+  hosts: all
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+
+  tasks:
+    - name: Execute full rollback role
+      ansible.builtin.include_role:
+        name: nginx_rollback
