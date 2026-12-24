@@ -1,0 +1,39 @@
+---
+- name: Verify release workflow readiness using the current backup artifacts
+  hosts: all
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+
+  # This is deliberately a read-only readiness gate for the 8.0 -> 7.1 lab drill.
+  # It never calls the role's transaction, restore, or validate entry points.
+  vars:
+    workflow_expected_instance_id: "i-031536ebf089deff6"
+    rollback_expected_instance_id: "{{ workflow_expected_instance_id }}"
+    rollback_expected_version: "8.0"
+    rollback_target_version: "7.1"
+    rollback_authorized: true
+    rollback_execute: false
+    rollback_simulate_failure: false
+    rollback_recovery_directory: "{{ aws_backup_directory }}"
+
+  tasks:
+    - name: Validate workflow scope and safety switches
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+          - not ansible_check_mode
+          - not (rollback_execute | bool)
+          - not (rollback_simulate_failure | bool)
+        fail_msg: "Use normal Run mode on the single lab host with both execution and simulation disabled."
+
+    - name: Require discovery and backup artifacts from upstream nodes
+      ansible.builtin.assert:
+        that:
+          - aws_discovery_success | default(false) | bool
+          - aws_discovery_identity_verified | default(false) | bool
+          - aws_existing_deployment_found | default(false) | bool
+          - aws_backup_success | default(false) | bool
+          - aws_backup_identity_verified | default(false) | bool
+          - aws_backup_integrity_verified | default(false) | bool
+          - aws_discovery_instance_id is defined
