@@ -1,7 +1,7 @@
 ---
 # A final drift check outside the rescue block avoids restoring over an
 # unexpected live deployment if the baseline has changed since preflight.
-- name: Recheck live 8.0 deployment before transaction
+- name: Recheck live baseline deployment before transaction
   ansible.builtin.include_tasks: verify_files.yml
   vars:
     rollback_verify_files: "{{ rollback_recovery_files }}"
@@ -9,12 +9,17 @@
 
 - name: Restore and validate the previous release
   block:
-    - name: Restore version 7.1
+    - name: Restore requested target release
       ansible.builtin.include_tasks: restore.yml
       vars:
         rollback_apply_files: "{{ rollback_manifest_files }}"
 
-    - name: Validate version 7.1
+    - name: Simulate a post-restore validation failure (explicit lab drill only)
+      ansible.builtin.fail:
+        msg: "LAB DRILL - intentional failure after target restoration; testing baseline recovery."
+      when: rollback_simulate_failure | bool
+
+    - name: Validate requested target release
       ansible.builtin.include_tasks: validate.yml
       vars:
         rollback_apply_files: "{{ rollback_manifest_files }}"
@@ -25,14 +30,14 @@
       ansible.builtin.set_fact:
         rollback_failed_task_name: "{{ ansible_failed_task.name | default('unknown') }}"
 
-    - name: Attempt recovery to the verified version 8.0
+    - name: Attempt recovery to the verified baseline release
       block:
-        - name: Restore version 8.0 from recovery backup
+        - name: Restore baseline release from recovery backup
           ansible.builtin.include_tasks: restore.yml
           vars:
             rollback_apply_files: "{{ rollback_recovery_files }}"
 
-        - name: Validate recovered version 8.0
+        - name: Validate recovered baseline release
           ansible.builtin.include_tasks: validate.yml
           vars:
             rollback_apply_files: "{{ rollback_recovery_files }}"
@@ -68,7 +73,7 @@
 
     - name: Mark rollback failed even when recovery succeeded
       ansible.builtin.fail:
-        msg: "Rollback failed, but version 8.0 recovery and validation succeeded. Inspect the original failed task."
+        msg: "Release change failed, but baseline recovery and validation succeeded. Inspect the original failed task."
 
   always:
     - name: Retain both backup directories
