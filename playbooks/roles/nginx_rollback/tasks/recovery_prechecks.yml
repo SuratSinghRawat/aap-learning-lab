@@ -2,9 +2,12 @@
 - name: Confirm drill versions, distinct recovery path and independently recorded target hashes
   ansible.builtin.assert:
     that:
-      - rollback_expected_version | string == '8.0'
-      - rollback_target_version | string == '7.1'
-      - rollback_recovery_directory is match('^/var/backups/aap/nginx/8[.]0_[0-9]{8}T[0-9]{6}Z$')
+      - (rollback_expected_version | string) in ['7.1', '8.0']
+      - (rollback_target_version | string) in ['7.1', '8.0']
+      - (rollback_expected_version | string) != (rollback_target_version | string)
+      - rollback_recovery_directory is match('^/var/backups/aap/nginx/[0-9]+([.][0-9]+)*_[0-9]{8}T[0-9]{6}Z$')
+      - rollback_recovery_directory.startswith('/var/backups/aap/nginx/' ~ (rollback_expected_version | string) ~ '_')
+      - rollback_backup_directory.startswith('/var/backups/aap/nginx/' ~ (rollback_target_version | string) ~ '_')
       - rollback_recovery_directory != rollback_backup_directory
       - rollback_metadata.nginx_config.checksum == rollback_target_config_sha256
       - rollback_metadata.application.checksum == rollback_target_app_sha256
@@ -65,7 +68,7 @@
       - rollback_recovery_metadata.application.backup_path == rollback_recovery_directory ~ '/index.html'
       - rollback_recovery_metadata.nginx_config.checksum == rollback_recovery_config_sha256
       - rollback_recovery_metadata.application.checksum == rollback_recovery_app_sha256
-    fail_msg: "The 8.0 recovery manifest does not match the verified backup."
+    fail_msg: "The baseline recovery manifest does not match the verified backup."
 
 - name: Build recovery file manifest
   ansible.builtin.set_fact:
@@ -85,7 +88,7 @@
     rollback_verify_files: "{{ rollback_recovery_files }}"
     rollback_verify_path_key: backup_path
 
-- name: Verify live files still match the 8.0 recovery point
+- name: Verify live files still match the baseline recovery point
   ansible.builtin.include_tasks: verify_files.yml
   vars:
     rollback_verify_files: "{{ rollback_recovery_files }}"
