@@ -1,0 +1,39 @@
+---
+- name: Execute the approved NGINX release workflow on the lab instance
+  hosts: all
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+
+  vars:
+    # Set to true only for a new, approved workflow execution.
+    workflow_execute_release: false
+
+    # Map the upstream readiness artifacts to the existing role contract.
+    rollback_expected_instance_id: "{{ workflow_verified_instance_id }}"
+    rollback_expected_version: "{{ workflow_current_version | string }}"
+    rollback_target_version: "{{ workflow_target_version | string }}"
+    rollback_backup_directory: "{{ rollback_verified_backup_directory }}"
+    rollback_recovery_directory: "{{ workflow_recovery_directory }}"
+    rollback_authorized: true
+    rollback_execute: "{{ workflow_execute_release | bool }}"
+    rollback_simulate_failure: false
+
+  tasks:
+    - name: Require single-host normal Run mode and explicit execution switch
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+          - not ansible_check_mode
+          - workflow_execute_release is boolean
+          - rollback_authorized | bool
+          - (rollback_execute | bool) == (workflow_execute_release | bool)
+          - not (rollback_simulate_failure | bool)
+        fail_msg: "Unexpected scope or safety switches. Use the approved lab workflow in normal Run mode."
+
+    - name: Require upstream discovery, backup and readiness evidence
+      ansible.builtin.assert:
+        that:
+          - aws_discovery_success | default(false) | bool
+          - aws_discovery_identity_verified | default(false) | bool
+          - aws_backup_success | default(false) | bool
