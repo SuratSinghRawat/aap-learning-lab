@@ -37,3 +37,97 @@
           - aws_discovery_success | default(false) | bool
           - aws_discovery_identity_verified | default(false) | bool
           - aws_backup_success | default(false) | bool
+          - aws_backup_identity_verified | default(false) | bool
+          - aws_backup_integrity_verified | default(false) | bool
+          - workflow_readiness_passed | default(false) | bool
+          - workflow_backup_integrity_verified | default(false) | bool
+          - rollback_prechecks_passed | default(false) | bool
+          - rollback_identity_verified | default(false) | bool
+          - rollback_backup_integrity_verified | default(false) | bool
+          - workflow_release_execution_requested is defined
+          - not (workflow_release_execution_requested | bool)
+          - workflow_verified_instance_id is defined
+          - workflow_current_version is defined
+          - workflow_target_version is defined
+          - workflow_recovery_directory is defined
+          - workflow_recovery_timestamp is defined
+          - rollback_verified_instance_id is defined
+          - rollback_verified_backup_directory is defined
+          - rollback_verified_current_version is defined
+          - rollback_verified_target_version is defined
+          - rollback_current_config_checksum is defined
+          - rollback_current_application_checksum is defined
+          - aws_discovery_instance_id is defined
+          - aws_existing_app_version is defined
+          - aws_existing_nginx_config_checksum is defined
+          - aws_existing_app_checksum is defined
+          - aws_backup_instance_id is defined
+          - aws_backup_app_version is defined
+          - aws_backup_directory is defined
+          - aws_backup_timestamp is defined
+          - aws_backup_nginx_config_checksum is defined
+          - aws_backup_app_checksum is defined
+        fail_msg: "Required workflow artifacts are missing or inconsistent. Start a new workflow; do not enter stale artifacts manually."
+
+    - name: Enforce the independently recorded lab identity and release direction
+      ansible.builtin.assert:
+        that:
+          - rollback_expected_instance_id == 'i-031536ebf089deff6'
+          - workflow_verified_instance_id == rollback_expected_instance_id
+          - rollback_verified_instance_id == rollback_expected_instance_id
+          - aws_discovery_instance_id == rollback_expected_instance_id
+          - aws_backup_instance_id == rollback_expected_instance_id
+          - rollback_expected_version | string == '8.0'
+          - rollback_target_version | string == '7.1'
+          - workflow_current_version | string == '8.0'
+          - workflow_target_version | string == '7.1'
+          - rollback_verified_current_version | string == '8.0'
+          - rollback_verified_target_version | string == '7.1'
+          - aws_existing_app_version | string == '8.0'
+          - aws_backup_app_version | string == '8.0'
+          - rollback_backup_directory == '/var/backups/aap/nginx/7.1_20261221T073900Z'
+          - rollback_backup_directory == rollback_verified_backup_directory
+        fail_msg: "The approved lab target, source version or target backup does not match."
+
+    - name: Confirm the recovery directory was supplied by this workflow backup
+      ansible.builtin.assert:
+        that:
+          - aws_backup_timestamp is match('^[0-9]{8}T[0-9]{6}Z$')
+          - workflow_recovery_timestamp == aws_backup_timestamp
+          - aws_backup_directory == '/var/backups/aap/nginx/8.0_' ~ aws_backup_timestamp
+          - rollback_recovery_directory == workflow_recovery_directory
+          - rollback_recovery_directory == aws_backup_directory
+          - rollback_recovery_directory != rollback_backup_directory
+          - aws_existing_nginx_config_checksum == aws_backup_nginx_config_checksum
+          - aws_existing_app_checksum == aws_backup_app_checksum
+          - rollback_current_config_checksum == aws_backup_nginx_config_checksum
+          - rollback_current_application_checksum == aws_backup_app_checksum
+          - aws_backup_nginx_config_checksum == '00399fa9a014d383dd2e10645fdb8ecea1ac4c352e11cde0a0808eeec0d9a6de'
+          - aws_backup_app_checksum == '61c57bd786ff99186299951c2d6f9c7e953f46acf10721d6d8cdf86322f266e1'
+        fail_msg: "Recovery artifacts differ from the verified 8.0 baseline."
+
+    - name: Publish execution node intent
+      ansible.builtin.set_stats:
+        data:
+          workflow_execution_requested: "{{ workflow_execute_release | bool }}"
+          workflow_execution_recovery_directory: "{{ rollback_recovery_directory }}"
+        per_host: false
+        aggregate: false
+
+    - name: Run existing rollback role with fresh on-host checks and recovery
+      ansible.builtin.include_role:
+        name: nginx_rollback
+      vars:
+        # Preserve the independent trusted hashes, not merely manifest values.
+        rollback_target_config_sha256: "24d5d03dc4a2c1656a56fc14e30697069d830d605fc27c670c5a06d313149f46"
+        rollback_target_app_sha256: "3aaefca70fb4591bd5ad0dd47c63e1dbb05023610e7a3d71bcdae6a9ef2dcaf3"
+        rollback_recovery_config_sha256: "00399fa9a014d383dd2e10645fdb8ecea1ac4c352e11cde0a0808eeec0d9a6de"
+        rollback_recovery_app_sha256: "61c57bd786ff99186299951c2d6f9c7e953f46acf10721d6d8cdf86322f266e1"
+
+    - name: Publish completed execution node status
+      ansible.builtin.set_stats:
+        data:
+          workflow_execution_node_completed: true
+          workflow_execution_outcome: "{{ 'release_validated' if (workflow_execute_release | bool) else 'preflight_only' }}"
+        per_host: false
+        aggregate: false
