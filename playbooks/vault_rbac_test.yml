@@ -1,0 +1,27 @@
+---
+- name: Ansible Vault and RBAC integration test
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars_files:
+    - vars/vault_lab.yml
+
+  tasks:
+    - name: Validate encrypted secret availability
+      ansible.builtin.assert:
+        that:
+          - vault_lab_api_key is defined
+          - vault_lab_api_key | length > 0
+      no_log: true
+
+    - name: Display validation result
+      ansible.builtin.debug:
+        msg: "Vault secret loaded and validated successfully."
+
+    - name: Publish Vault validation artifact
+      ansible.builtin.set_stats:
+        data:
+          vault_validation_success: true
+        per_host: false
+        aggregate: false
