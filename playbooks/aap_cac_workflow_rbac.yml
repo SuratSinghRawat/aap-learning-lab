@@ -61,7 +61,7 @@
         state: present
       no_log: true
 
-        - name: Create release approval node
+    - name: Create release approval node
       block:
 
         - name: Ensure approval node exists
@@ -120,6 +120,23 @@
                 | string
                 | replace(cac_gateway_token, '[REDACTED]')
               }}
+
+    # - name: Create release approval node
+    #   ansible.controller.workflow_job_template_node:
+    #     controller_host: "{{ cac_gateway_hostname }}"
+    #     controller_oauthtoken: "{{ cac_gateway_token }}"
+    #     validate_certs: true
+    #     identifier: release_approval
+    #     workflow_job_template: "{{ cac_workflow }}"
+    #     organization: "{{ cac_organization }}"
+    #     approval_node:
+    #       name: Approve CaC Release
+    #       description: Manual release authorization
+    #       timeout: 600
+    #     success_nodes:
+    #       - post_validate
+    #     state: present
+    #   no_log: true
 
     - name: Create pre-validation node
       ansible.controller.workflow_job_template_node:
