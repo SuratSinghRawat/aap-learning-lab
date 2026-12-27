@@ -1,0 +1,33 @@
+---
+- name: Bootstrap AAP Configuration as Code
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    cac_organization: AAP-CaC-Lab
+
+    cac_teams:
+      - name: CaC-Operators
+        description: Automation operations team
+
+      - name: CaC-Release-Managers
+        description: Release management team
+
+      - name: CaC-Auditors
+        description: Automation auditing team
+
+  tasks:
+    - name: Ensure AAP organization exists
+      ansible.platform.organization:
+        name: "{{ cac_organization }}"
+        description: Organization managed through Configuration as Code
+        state: present
+
+    - name: Ensure AAP teams exist
+      ansible.platform.team:
+        name: "{{ item.name }}"
+        description: "{{ item.description }}"
+        organization: "{{ cac_organization }}"
+        state: present
+      loop: "{{ cac_teams }}"
