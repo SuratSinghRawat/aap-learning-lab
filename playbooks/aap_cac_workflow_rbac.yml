@@ -1,0 +1,119 @@
+---
+- name: Manage AAP workflow and RBAC using CaC
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    cac_gateway_hostname: >-
+      {{ lookup('ansible.builtin.env', 'AAP_HOSTNAME') }}
+
+    cac_gateway_token: >-
+      {{ lookup('ansible.builtin.env', 'AAP_TOKEN') }}
+
+    cac_organization: AAP-CaC-Lab
+    cac_workflow: CaC - Release Workflow
+    cac_validation_template: CaC - Environment Validation
+
+    cac_role_assignments:
+      - team: CaC-Operators
+        role: WorkflowJobTemplate Execute
+
+      - team: CaC-Release-Managers
+        role: WorkflowJobTemplate Approve
+
+      - team: CaC-Auditors
+        role: CaC Workflow Read Only
+
+  pre_tasks:
+
+    - name: Validate API credential injection
+      ansible.builtin.assert:
+        that:
+          - cac_gateway_hostname | length > 0
+          - cac_gateway_token | length > 0
+      no_log: true
+
+  tasks:
+
+    - name: Create release workflow
+      ansible.controller.workflow_job_template:
+        controller_host: "{{ cac_gateway_hostname }}"
+        controller_oauthtoken: "{{ cac_gateway_token }}"
+        validate_certs: true
+        name: "{{ cac_workflow }}"
+        description: Release workflow managed through CaC
+        organization: "{{ cac_organization }}"
+        state: present
+      register: cac_workflow_result
+      no_log: true
+
+    - name: Create post-validation node
+      ansible.controller.workflow_job_template_node:
+        controller_host: "{{ cac_gateway_hostname }}"
+        controller_oauthtoken: "{{ cac_gateway_token }}"
+        validate_certs: true
+        identifier: post_validate
+        workflow_job_template: "{{ cac_workflow }}"
+        organization: "{{ cac_organization }}"
+        lookup_organization: "{{ cac_organization }}"
+        unified_job_template: "{{ cac_validation_template }}"
+        state: present
+      no_log: true
+
+    - name: Create release approval node
+      ansible.controller.workflow_job_template_node:
+        controller_host: "{{ cac_gateway_hostname }}"
+        controller_oauthtoken: "{{ cac_gateway_token }}"
+        validate_certs: true
+        identifier: release_approval
+        workflow_job_template: "{{ cac_workflow }}"
+        organization: "{{ cac_organization }}"
+        approval_node:
+          name: Approve CaC Release
+          description: Manual release authorization
+          timeout: 600
+        success_nodes:
+          - post_validate
+        state: present
+      no_log: true
+
+    - name: Create pre-validation node
+      ansible.controller.workflow_job_template_node:
+        controller_host: "{{ cac_gateway_hostname }}"
+        controller_oauthtoken: "{{ cac_gateway_token }}"
+        validate_certs: true
+        identifier: pre_validate
+        workflow_job_template: "{{ cac_workflow }}"
+        organization: "{{ cac_organization }}"
+        lookup_organization: "{{ cac_organization }}"
+        unified_job_template: "{{ cac_validation_template }}"
+        success_nodes:
+          - release_approval
+        state: present
+      no_log: true
+
+    - name: Create custom workflow read-only role
+      ansible.platform.role_definition:
+        gateway_hostname: "{{ cac_gateway_hostname }}"
+        gateway_token: "{{ cac_gateway_token }}"
+        gateway_validate_certs: true
+        name: CaC Workflow Read Only
+        description: View workflow without execution access
+        content_type: awx.workflowjobtemplate
+        permissions:
+          - awx.view_workflowjobtemplate
+        state: present
+      no_log: true
+
+    - name: Assign workflow permissions to teams
+      ansible.controller.role_team_assignment:
+        controller_host: "{{ cac_gateway_hostname }}"
+        controller_oauthtoken: "{{ cac_gateway_token }}"
+        validate_certs: true
+        role_definition: "{{ item.role }}"
+        team: "{{ item.team }}"
+        object_id: "{{ cac_workflow_result.id }}"
+        state: present
+      loop: "{{ cac_role_assignments }}"
+      no_log: true
