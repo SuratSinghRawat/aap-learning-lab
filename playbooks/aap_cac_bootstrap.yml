@@ -5,6 +5,12 @@
   gather_facts: false
 
   vars:
+    cac_gateway_hostname: >-
+      {{ lookup('ansible.builtin.env', 'AAP_HOSTNAME') }}
+
+    cac_gateway_token: >-
+      {{ lookup('ansible.builtin.env', 'AAP_TOKEN') }}
+
     cac_organization: AAP-CaC-Lab
 
     cac_teams:
@@ -17,17 +23,42 @@
       - name: CaC-Auditors
         description: Automation auditing team
 
+  pre_tasks:
+
+    - name: Validate credential injection
+      ansible.builtin.assert:
+        that:
+          - cac_gateway_hostname | length > 0
+          - cac_gateway_token | length > 0
+          - cac_gateway_hostname is match('^https://')
+        fail_msg: AAP API credential is missing or invalid
+        success_msg: AAP credential injection successful
+      no_log: true
+
+    - name: Confirm credential validation
+      ansible.builtin.debug:
+        msg: AAP credential injection validated
+
   tasks:
+
     - name: Ensure AAP organization exists
       ansible.platform.organization:
+        gateway_hostname: "{{ cac_gateway_hostname }}"
+        gateway_token: "{{ cac_gateway_token }}"
+        gateway_validate_certs: true
         name: "{{ cac_organization }}"
         description: Organization managed through Configuration as Code
         state: present
+      no_log: true
 
     - name: Ensure AAP teams exist
       ansible.platform.team:
+        gateway_hostname: "{{ cac_gateway_hostname }}"
+        gateway_token: "{{ cac_gateway_token }}"
+        gateway_validate_certs: true
         name: "{{ item.name }}"
         description: "{{ item.description }}"
         organization: "{{ cac_organization }}"
         state: present
       loop: "{{ cac_teams }}"
+      no_log: true
