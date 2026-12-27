@@ -1,0 +1,90 @@
+---
+- name: Manage AAP controller resources using CaC
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    cac_gateway_hostname: >-
+      {{ lookup('ansible.builtin.env', 'AAP_HOSTNAME') }}
+
+    cac_gateway_token: >-
+      {{ lookup('ansible.builtin.env', 'AAP_TOKEN') }}
+
+    cac_organization: AAP-CaC-Lab
+    cac_inventory: CaC-Local-Inventory
+    cac_project: CaC-Ansible-Project
+    cac_job_template: CaC - Environment Validation
+
+    cac_git_url: "REPLACE_WITH_YOUR_EXISTING_GIT_URL"
+    cac_git_branch: main
+    cac_scm_credential: ""
+
+  pre_tasks:
+
+    - name: Validate CaC prerequisites
+      ansible.builtin.assert:
+        that:
+          - cac_gateway_hostname | length > 0
+          - cac_gateway_token | length > 0
+          - cac_git_url != 'REPLACE_WITH_YOUR_EXISTING_GIT_URL'
+      no_log: true
+
+  tasks:
+
+    - name: Create CaC inventory
+      ansible.controller.inventory:
+        controller_host: "{{ cac_gateway_hostname }}"
+        controller_oauthtoken: "{{ cac_gateway_token }}"
+        validate_certs: true
+        name: "{{ cac_inventory }}"
+        description: Inventory managed through CaC
+        organization: "{{ cac_organization }}"
+        state: present
+      no_log: true
+
+    - name: Create localhost entry
+      ansible.controller.host:
+        controller_host: "{{ cac_gateway_hostname }}"
+        controller_oauthtoken: "{{ cac_gateway_token }}"
+        validate_certs: true
+        name: localhost
+        inventory: "{{ cac_inventory }}"
+        variables:
+          ansible_connection: local
+        state: present
+      no_log: true
+
+    - name: Create Git project
+      ansible.controller.project:
+        controller_host: "{{ cac_gateway_hostname }}"
+        controller_oauthtoken: "{{ cac_gateway_token }}"
+        validate_certs: true
+        name: "{{ cac_project }}"
+        organization: "{{ cac_organization }}"
+        scm_type: git
+        scm_url: "{{ cac_git_url }}"
+        scm_branch: "{{ cac_git_branch }}"
+        credential: >-
+          {{ cac_scm_credential | default(omit, true) }}
+        wait: true
+        timeout: 600
+        state: present
+      no_log: true
+
+    - name: Create environment validation job template
+      ansible.controller.job_template:
+        controller_host: "{{ cac_gateway_hostname }}"
+        controller_oauthtoken: "{{ cac_gateway_token }}"
+        validate_certs: true
+        name: "{{ cac_job_template }}"
+        organization: "{{ cac_organization }}"
+        inventory: "{{ cac_inventory }}"
+        project: "{{ cac_project }}"
+        playbook: playbooks/cac_environment_check.yml
+        execution_environment: Default execution environment
+        job_type: run
+        verbosity: 0
+        timeout: 600
+        state: present
+      no_log: true
