@@ -1,0 +1,21 @@
+---
+- name: AAP Configuration as Code prerequisite check
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  tasks:
+    - name: List installed Ansible collections
+      ansible.builtin.command:
+        cmd: ansible-galaxy collection list
+      register: installed_collections
+      changed_when: false
+
+    - name: Display AAP management collections
+      ansible.builtin.debug:
+        msg: >-
+          {{
+            installed_collections.stdout_lines
+            | select('search', 'ansible[.](platform|controller)|awx[.]awx')
+            | list
+          }}
